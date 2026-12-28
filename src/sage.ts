@@ -30,9 +30,8 @@ export async function connect(): Promise<Session> {
     throw Error('Open a wallet on the selected Sage network.')
   return { network: networkId, client, wallet }
 }
-export async function requireSession(s: Session) {
-  if (!s.client || s.wallet?.kind !== 'bls')
-    throw Error('Open Streamkeeper in a signing wallet in Sage to continue.')
+export async function currentClient(s: Session) {
+  if (!s.client || !s.wallet) throw Error('Open Streamkeeper in a Sage wallet to continue.')
   const [{ networkId }, { wallet }] = await Promise.all([
     s.client.environment.getNetwork(),
     s.client.wallet.getWallet(),
@@ -41,10 +40,14 @@ export async function requireSession(s: Session) {
     wallet?.fingerprint !== s.wallet.fingerprint ||
     wallet.network_id !== s.network ||
     networkId !== s.network ||
-    wallet.kind !== 'bls'
+    wallet.kind !== s.wallet.kind
   )
     throw Error('Sage changed wallets or networks. Please reopen Streamkeeper.')
   return s.client
+}
+export async function requireSession(s: Session) {
+  if (s.wallet?.kind !== 'bls') throw Error('Open Streamkeeper in a signing wallet in Sage to continue.')
+  return currentClient(s)
 }
 export async function request(s: Session, capabilities: UserBridgeCapability[]) {
   const client = await requireSession(s)

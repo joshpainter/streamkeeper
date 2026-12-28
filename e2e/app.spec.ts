@@ -1,6 +1,8 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Page } from '@playwright/test'
 import { encode, streamId } from '../src/model'
+import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
+const sbx = 'a628c1c2c6fcb74d53746157e438e108eab5c0bb3e5c80ff9b1910b3e4832913'
 const id = streamId('mainnet', new Uint8Array(32).fill(4))
 
 test('demo is isolated, filterable and fits narrow screens', async ({ page }) => {
@@ -9,6 +11,14 @@ test('demo is isolated, filterable and fits narrow screens', async ({ page }) =>
   await expect(page.locator('.stream-row')).toHaveCount(5)
   await page.getByRole('button', { name: 'Incoming', exact: true }).click()
   await expect(page.locator('.stream-row')).toHaveCount(4)
+  await page.getByPlaceholder('Find a stream').fill('spacebucks')
+  await expect(page.locator('.stream-row')).toHaveCount(1)
+  await page.getByLabel('Summary asset').selectOption(sbx)
+  await expect(page.locator('.hero p')).toContainText('Spacebucks (SBX)')
+  await page.locator('.stream-row').click()
+  await expect(page.getByRole('dialog')).toContainText('Spacebucks (SBX)')
+  await expect(page.getByRole('dialog')).toContainText(sbx)
+  await page.keyboard.press('Escape')
   await page.getByPlaceholder('Find a stream').fill('orchard')
   await expect(page.locator('.stream-row')).toHaveCount(1)
   await page.setViewportSize({ width: 375, height: 800 })
@@ -24,12 +34,32 @@ test('invalid input, failed lookup, restore, merge and local removal', async ({ 
   await page.route('https://*.coinset.org/**', (route) => route.fulfill({ status: 503 }))
   await page.goto('/')
   const text = page.getByLabel('Stream IDs or links')
+  const submit = page.getByRole('button', { name: 'Import streams', exact: true })
+  await expect(submit).toBeDisabled()
+  await expect(page.getByRole('alert')).toHaveCount(0)
   await text.fill('bad')
-  await page.getByText('Import streams', { exact: true }).click()
+  await expect(submit).toBeDisabled()
   await expect(page.getByRole('alert')).toContainText('Invalid stream ID')
+  await text.fill(id + '\n' + id.slice(0, -1) + (id.endsWith('q') ? 'p' : 'q'))
+  await expect(page.getByRole('alert')).toContainText('Item 2. Invalid stream ID')
+  await expect(text).toHaveAttribute('aria-invalid', 'true')
+  await expect(submit).toBeDisabled()
+  await text.fill(streamId('testnet11', new Uint8Array(32)))
+  await expect(page.getByRole('alert')).toContainText('Switch to Testnet11')
   await text.fill(id + '\nhttps://streaming.kuhi.to/stream/' + id)
-  await page.getByText('Import streams', { exact: true }).click()
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await expect(page.getByRole('status')).toHaveText('1 valid stream ID')
+  await expect(submit).toBeEnabled()
+  await submit.click()
   await expect(page.locator('.row-message')).toContainText('503')
+  await page.getByRole('button', { name: 'Import', exact: true }).click()
+  await text.fill('[]')
+  await expect(submit).toBeDisabled()
+  await expect(page.getByRole('alert')).toContainText('No stream IDs')
+  await text.fill(id + ' ' + streamId('mainnet', new Uint8Array(32)))
+  await expect(page.getByRole('dialog').getByRole('status')).toHaveText('2 valid stream IDs')
+  await expect(submit).toBeEnabled()
+  await page.keyboard.press('Escape')
   await page.locator('.stream-row').click()
   await page.getByLabel('Edit stream name').click()
   await page.getByLabel('Stream name').fill('My grant')
@@ -62,61 +92,117 @@ test('wallet-less preview calculates a CAT rate without signing', async ({ page 
     .getByRole('textbox', { name: 'Recipient', exact: true })
     .fill(encode('xch', new Uint8Array(32)))
   await page.getByRole('textbox', { name: 'Total amount', exact: true }).fill('300')
+  await page.getByPlaceholder('64-character hex ID').fill('b'.repeat(64))
+  await expect(page.locator('.token-name')).toHaveText('Unlisted CAT')
+  await page.getByPlaceholder('64-character hex ID').fill(sbx)
+  await expect(page.locator('.token-name')).toHaveText('Spacebucks (SBX)')
+  await expect(page.locator('.rate')).toContainText('SBX')
   await expect(page.getByText('Average rate')).toBeVisible()
   await expect(page.getByText(/Preview only/)).toBeVisible()
   await expect(page.getByText('Sign and submit in Sage')).toHaveCount(0)
 })
 
-import { execFileSync } from 'node:child_process'
-test('Sage creation needs review and a signature before submission', async ({ page }) => {
+async function mockSage(page: Page, network = 'testnet11') {
   const fixture = JSON.parse(
-    execFileSync(process.execPath, ['--experimental-wasm-modules', 'tests/sage-fixture.mjs'], {
-      encoding: 'utf8',
-    }),
+    execFileSync(
+      process.execPath,
+      ['--experimental-wasm-modules', '--import', 'tsx', 'tests/sage-fixture.mjs'],
+      {
+        encoding: 'utf8',
+      },
+    ),
   )
+  await page.addInitScript(
+    ({ input, network }) => {
+      const wallet = { name: 'Test wallet', kind: 'bls', fingerprint: 1234, network_id: network }
+      let changed: (event: { full: string[] }) => void = () => {}
+      const permission = 'wallet.get_transactions'
+      const grants = () => (sessionStorage.granted ? [permission] : [])
+      const queries: object[] = []
+      const noop = () => () => {}
+      let approved = false
+      const calls: string[] = []
+      const themes = new Set<(event: { theme: { name: string; mostLike: string } }) => void>()
+      Object.assign(window, {
+        changeTheme: (mostLike: string) => {
+          for (const notify of themes) notify({ theme: { name: 'Custom', mostLike } })
+        },
+        calls,
+        queries,
+        revoke: () => {
+          sessionStorage.removeItem('granted')
+          changed({ full: [] })
+        },
+        __SAGE__: {
+          app: {
+            getCapabilities: async () => grants(),
+            onGrantedCapabilitiesChange: (fn: typeof changed) => {
+              changed = fn
+              return () => {}
+            },
+            requestPermissionGrants: async ({ capabilities }: { capabilities: string[] }) => {
+              if (capabilities.includes(permission)) {
+                calls.push(...capabilities)
+                if (sessionStorage.decline) return { granted: false }
+                sessionStorage.granted = 'yes'
+                changed({ full: grants() })
+              }
+              return { granted: true }
+            },
+          },
+          environment: {
+            getNetwork: async () => ({ networkId: network }),
+            theme: {
+              onChanged: (fn: (event: { theme: { name: string; mostLike: string } }) => void) => {
+                themes.add(fn)
+                return () => themes.delete(fn)
+              },
+              mountCssVars: async () => {},
+              getCurrent: async () => ({ theme: { name: 'Light' } }),
+            },
+          },
+          wallet: {
+            onSelectedWalletChanged: noop,
+            getWallet: async () => ({ wallet }),
+            checkAddress: async () => ({ valid: true }),
+            getTransactions: async (query: { find_value: string }) => {
+              queries.push(query)
+              if (!sessionStorage.granted) throw Error('Permission denied')
+              const asset = {
+                kind: 'token',
+                asset_id: query.find_value,
+                name: sessionStorage.catName || 'My renamed token',
+                ticker: 'MYT',
+              }
+              return { transactions: [{ created: [{ asset }], spent: [] }] }
+            },
+            getAssetCoins: async () => [input],
+            signCoinSpends: async () => {
+              calls.push('sign')
+              if (!approved) {
+                approved = true
+                throw Error('Rejected in Sage')
+              }
+              return 'simulated'
+            },
+            sendTransaction: async () => {
+              calls.push('send')
+              return { status: 1, error: null }
+            },
+          },
+        },
+      })
+    },
+    { input: fixture.input, network },
+  )
+  return fixture
+}
+
+test('Sage creation needs review and a signature before submission', async ({ page }) => {
+  const fixture = await mockSage(page)
   await page.route('https://*.coinset.org/**', (route) =>
     route.fulfill({ json: { success: true, coin_records: [] } }),
   )
-  await page.addInitScript(({ input }) => {
-    const wallet = { name: 'Test wallet', kind: 'bls', fingerprint: 1234, network_id: 'testnet11' }
-    const noop = () => () => {}
-    let approved = false
-    const calls: string[] = []
-    Object.assign(window, {
-      calls,
-      __SAGE__: {
-        app: {
-          getCapabilities: async () => [],
-          requestPermissionGrants: async () => ({ granted: true }),
-        },
-        environment: {
-          getNetwork: async () => ({ networkId: 'testnet11' }),
-          theme: {
-            onChanged: noop,
-            mountCssVars: async () => {},
-            getCurrent: async () => ({ theme: { name: 'Light' } }),
-          },
-        },
-        wallet: {
-          onSelectedWalletChanged: noop,
-          getWallet: async () => ({ wallet }),
-          getAssetCoins: async () => [input],
-          signCoinSpends: async () => {
-            calls.push('sign')
-            if (!approved) {
-              approved = true
-              throw Error('Rejected in Sage')
-            }
-            return 'simulated'
-          },
-          sendTransaction: async () => {
-            calls.push('send')
-            return { status: 1, error: null }
-          },
-        },
-      },
-    })
-  }, fixture)
   const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls)
   await page.goto('/')
   await page.getByText('New stream').click()
@@ -136,4 +222,160 @@ test('Sage creation needs review and a signature before submission', async ({ pa
   expect(await calls()).toEqual(['sign', 'sign', 'send'])
   await page.getByText('Done', { exact: true }).click()
   await expect(page.locator('.stream-row')).toHaveCount(1)
+})
+
+test('Sage theme variables do not mask action or text colors in either theme', async ({ page }) => {
+  await mockSage(page, 'mainnet')
+  await page.goto('/')
+  await page.addStyleTag({
+    content: ':root { --secondary: hsl(0 0% 96.1%); --accent: hsl(0 0% 96.1%); --card: transparent }',
+  })
+  const text = page.getByLabel('Stream IDs or links')
+  const button = page.getByRole('button', { name: 'Import streams', exact: true })
+  await expect(button).toHaveCSS('background-color', 'rgb(239, 245, 244)')
+  await expect(page.locator('aside p').first()).toHaveCSS('color', 'rgb(62, 85, 93)')
+  await text.fill(id)
+  await expect(button).toHaveCSS('background-color', 'rgb(0, 110, 91)')
+  await page.evaluate(() =>
+    (window as Window & { changeTheme?: (theme: string) => void }).changeTheme?.('dark'),
+  )
+  await expect(button).toHaveCSS('background-color', 'rgb(118, 231, 198)')
+  await expect(page.locator('aside p').first()).toHaveCSS('color', 'rgb(209, 225, 228)')
+  await text.clear()
+  await expect(button).toHaveCSS('background-color', 'rgb(33, 55, 61)')
+  await page.setViewportSize({ width: 375, height: 800 })
+  await expect(page.getByRole('button', { name: 'Wallet and network' })).toBeVisible()
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375)
+})
+
+test('claim activates at the first whole mojo and becomes unavailable on a failed refresh', async ({
+  page,
+}) => {
+  const { stream } = await mockSage(page)
+  let fail = false
+  await page.route('https://*.coinset.org/**', (route) => {
+    if (fail) return route.fulfill({ status: 503 })
+    const records = route.request().url().endsWith('/get_coin_records_by_names')
+    return route.fulfill({
+      json: records
+        ? { success: true, coin_records: [stream.record] }
+        : { success: true, coin_solution: stream.spend },
+    })
+  })
+  await page.clock.setFixedTime(new Date((stream.start + 9) * 1000))
+  await page.goto('/')
+  await page.getByLabel('Stream IDs or links').fill(stream.id)
+  await page.getByRole('button', { name: 'Import streams', exact: true }).click()
+  await page.locator('.money-cell').click({ timeout: 8000 })
+  const dialog = page.getByRole('dialog')
+  const claim = dialog.getByRole('button', { name: 'Claim payment', exact: true })
+  await expect(claim).toBeDisabled()
+  await page.clock.setFixedTime(new Date((stream.start + 10) * 1000))
+  await expect(claim).toBeEnabled()
+  await expect(claim).toHaveCSS('background-color', 'rgb(0, 110, 91)')
+  await expect(dialog.locator('.box h2')).toHaveText('0.000000000001 TXCH')
+  fail = true
+  await dialog.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(dialog.getByRole('alert')).toContainText('503')
+  await expect(claim).toBeDisabled()
+})
+
+test('Sage names require opt-in, use one filtered lookup and clear on revocation', async ({ page }) => {
+  await mockSage(page, 'mainnet')
+  const requests = () => page.evaluate(() => (window as Window & { queries?: object[] }).queries)
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls)
+  const wallet = page.getByRole('button', { name: 'Wallet and network' })
+  const toggle = page.getByRole('checkbox', { name: 'Use Sage token names' })
+  const title = page.locator('.token-name')
+  const create = async () => {
+    await page.getByText('New stream').click()
+    await page.getByRole('combobox', { name: 'Asset', exact: true }).selectOption('cat')
+    await page.getByPlaceholder('64-character hex ID').fill(sbx)
+  }
+  await page.goto('/')
+  await create()
+  await expect(title).toHaveText('Spacebucks (SBX)')
+  expect(await requests()).toEqual([])
+  expect(await calls()).toEqual([])
+  await page.keyboard.press('Escape')
+  await wallet.click()
+  await expect(toggle).not.toBeChecked()
+  await page.evaluate(() => {
+    sessionStorage.decline = 'yes'
+  })
+  await toggle.click()
+  await expect(page.getByRole('alert')).toContainText('declined')
+  await expect(toggle).not.toBeChecked()
+  expect(await requests()).toEqual([])
+  await page.evaluate(() => sessionStorage.removeItem('decline'))
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  expect(await calls()).toEqual(['wallet.get_transactions', 'wallet.get_transactions'])
+  await page.keyboard.press('Escape')
+  await create()
+  await expect(title).toHaveText('My renamed token (MYT)')
+  await page.getByPlaceholder('64-character hex ID').fill('0x' + sbx.toUpperCase())
+  await expect(title).toHaveText('My renamed token (MYT)')
+  expect(await requests()).toEqual([{ find_value: sbx, limit: 1, offset: 0, ascending: false }])
+  expect(await page.evaluate(() => JSON.stringify(localStorage))).not.toContain('My renamed token')
+  await page.reload()
+  await create()
+  await expect(title).toHaveText('My renamed token (MYT)')
+  expect(await calls()).toEqual([])
+  await page.evaluate(() => (window as Window & { revoke?: () => void }).revoke?.())
+  await expect(title).toHaveText('Spacebucks (SBX)')
+  await page.keyboard.press('Escape')
+  await wallet.click()
+  await expect(toggle).not.toBeChecked()
+  await toggle.click()
+  await expect(toggle).toBeChecked()
+  await toggle.click()
+  await expect(toggle).not.toBeChecked()
+  await page.reload()
+  await create()
+  await expect(title).toHaveText('Spacebucks (SBX)')
+  expect(await requests()).toEqual([])
+})
+
+test('an imported CAT picks up Sage edits on refresh, with the full ID in details and review', async ({
+  page,
+}) => {
+  const { cat } = await mockSage(page)
+  await page.route('https://*.coinset.org/**', (route) =>
+    route.fulfill({
+      json: route.request().url().endsWith('/get_coin_records_by_names')
+        ? { success: true, coin_records: [cat.record] }
+        : { success: true, coin_solution: cat.spend },
+    }),
+  )
+  await page.clock.setFixedTime(new Date((cat.start + 50) * 1000))
+  await page.goto('/')
+  await page.getByLabel('Stream IDs or links').fill(cat.id)
+  await page.getByRole('button', { name: 'Import streams', exact: true }).click()
+  await expect(page.locator('.hero p')).toContainText('Unlisted CAT')
+  await page.getByRole('button', { name: 'Wallet and network' }).click()
+  const opt = page.getByRole('checkbox', { name: 'Use Sage token names' })
+  await opt.click()
+  await expect(opt).toBeChecked()
+  await page.keyboard.press('Escape')
+  await expect(page.locator('.hero p')).toContainText('My renamed token (MYT)')
+  await page.evaluate(() => {
+    sessionStorage.catName = 'Updated in Sage'
+  })
+  await page.getByRole('button', { name: 'Refresh all' }).click()
+  const row = page.locator('.stream-row')
+  await expect(row).toContainText('Updated in Sage (MYT)')
+  await page.getByPlaceholder('Find a stream').fill('updated')
+  await row.click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText(cat.assetId)
+  await expect(dialog.locator('.box h2')).toHaveText('0.005 MYT')
+  await dialog.getByRole('button', { name: 'Claim payment' }).click()
+  await expect(dialog).toContainText(cat.assetId)
+  await page.getByText('Review in Testnet11').click()
+  await expect(page.getByRole('heading', { name: 'Review transaction' })).toBeVisible()
+  await expect(dialog).toContainText('Updated in Sage (MYT)')
+  await expect(dialog).toContainText(cat.assetId)
+  await expect(dialog).toContainText('0.005 MYT')
+  await expect(dialog.getByText('Sign and submit in Sage')).toBeDisabled()
 })

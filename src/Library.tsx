@@ -1,4 +1,4 @@
-import { useRef, useState, type FormEvent } from 'react'
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   ArrowUpFromLine,
@@ -24,30 +24,34 @@ import {
   type Network,
   type Row,
 } from './model'
-import {
-  balance,
-  CopyButton,
-  date,
-  Detail,
-  ErrorLine,
-  Fact,
-  message,
-  Modal,
-  name,
-  token,
-} from './components'
+import { AssetDetails, CopyButton, date, Detail, ErrorLine, Fact, message, Modal } from './components'
 import { mayAct, type Session } from './sage'
+import type { TokenDisplay } from './tokens'
 import type { ActionMode } from './Actions'
 
 export function ImportBox({ network, add }: { network: Network; add: (entries: Entry[]) => void }) {
   const [input, setInput] = useState('')
   const [error, setError] = useState('')
   const picker = useRef<HTMLInputElement>(null)
-  function submit(e: FormEvent) {
-    e.preventDefault()
+  const feedbackId = useId()
+  const { entries, invalid } = useMemo(() => {
+    if (!input.trim()) return { entries: [], invalid: '' }
     try {
       const entries = readEntries(input, network)
-      if (!entries.length) throw Error('Paste an ID or choose a backup first.')
+      return {
+        entries,
+        invalid: entries.length ? '' : 'No stream IDs found. Paste an ID or choose a backup.',
+      }
+    } catch (e) {
+      return { entries: [], invalid: message(e) }
+    }
+  }, [input, network])
+  const ready = entries.length > 0
+
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    if (!ready) return
+    try {
       add(entries)
       setInput('')
       setError('')
@@ -61,6 +65,8 @@ export function ImportBox({ network, add }: { network: Network; add: (entries: E
         Stream IDs or links
         <textarea
           value={input}
+          aria-invalid={!!invalid}
+          aria-describedby={feedbackId}
           autoComplete="off"
           spellCheck={false}
           onChange={(e) => {
@@ -83,22 +89,34 @@ export function ImportBox({ network, add }: { network: Network; add: (entries: E
           const file = e.target.files?.[0]
           e.target.value = ''
           if (!file) return
+          setInput('')
+          setError('')
           try {
             if (file.size > 256000) throw Error('Choose a file smaller than 256 KB.')
-            setInput(await file.text())
-            setError('')
+            const text = await file.text()
+            if (!text.trim()) throw Error('This file contains no stream IDs.')
+            setInput(text)
           } catch (e) {
             setError(message(e))
           }
         }}
       />
-      <ErrorLine error={error} />
+      <div id={feedbackId} className="import-feedback">
+        {error || invalid ? (
+          <ErrorLine error={error || invalid} />
+        ) : ready ? (
+          <small role="status">
+            <Check aria-hidden="true" />
+            {entries.length === 1 ? '1 valid stream ID' : entries.length + ' valid stream IDs'}
+          </small>
+        ) : null}
+      </div>
       <div className="buttons spaced">
         <button type="button" className="link" onClick={() => picker.current?.click()}>
           <FileUp />
           Choose file
         </button>
-        <button className="primary" disabled={!input.trim()}>
+        <button type="submit" className="primary ready" disabled={!ready}>
           Import streams
           <ArrowRight />
         </button>
@@ -169,6 +187,7 @@ export function Backups({
 }
 
 interface DetailsProps {
+  display: TokenDisplay
   row: Row
   session: Session
   time: number
@@ -180,6 +199,7 @@ interface DetailsProps {
   act: (m: ActionMode) => void
 }
 export function Details({
+  display,
   row,
   session: s,
   time,
@@ -195,7 +215,8 @@ export function Details({
   const [confirm, ask] = useState(false)
   const [error, setError] = useState('')
   const data = row.data
-  const n = s.network
+  const claimable = data ? accrued(data, time) : 0n
+  const { name, token, balance } = display
   const guarded = (fn: () => void) => {
     try {
       fn()
@@ -249,21 +270,21 @@ export function Details({
                 <span className="status">{status(data, time)}</span>
               </div>
               <h2>
-                {units(accrued(data, time), scale(data))} {token(data, n)}
+                {units(claimable, scale(data))} {token(data)}
               </h2>
-              <Fact label="Total">{balance(data, data.total, n)}</Fact>
-              <Fact label="Paid out">{balance(data, paid(data), n)}</Fact>
-              <Fact label="Still locked">{balance(data, data.remaining - accrued(data, time), n)}</Fact>
-              {!!data.returned && <Fact label="Returned">{balance(data, data.returned, n)}</Fact>}
+              <Fact label="Total">{balance(data, data.total)}</Fact>
+              <Fact label="Paid out">{balance(data, paid(data))}</Fact>
+              <Fact label="Still locked">{balance(data, data.remaining - claimable)}</Fact>
+              {!!data.returned && <Fact label="Returned">{balance(data, data.returned)}</Fact>}
               <Fact label="Starts">{date(data.start, true)}</Fact>
               <Fact label="Scheduled end">{date(data.end, true)}</Fact>
             </div>
-            {!demo && !row.error && (
+            {!demo && (
               <div className="buttons actions">
                 {mayAct(s, data, false) && (
                   <button
-                    className="primary grow"
-                    disabled={!accrued(data, time) || row.loading}
+                    className="primary ready grow"
+                    disabled={claimable <= 0n || row.loading || !!row.error}
                     onClick={() => act({ kind: 'claim', row })}
                   >
                     <ArrowUpFromLine />
@@ -273,7 +294,7 @@ export function Details({
                 {mayAct(s, data, true) && time < data.end && (
                   <button
                     className="outline danger grow"
-                    disabled={row.loading}
+                    disabled={row.loading || !!row.error}
                     onClick={() => act({ kind: 'stop', row })}
                   >
                     Stop stream
@@ -281,7 +302,7 @@ export function Details({
                 )}
               </div>
             )}
-            {data.assetId && <Detail title="CAT asset ID" value={data.assetId} />}
+            {data.assetId && <AssetDetails id={data.assetId} display={display} />}
             <Detail title="Recipient" value={data.recipient} />
             {data.clawback ? (
               <Detail title="Clawback address" value={data.clawback} />
@@ -304,7 +325,7 @@ export function Details({
                   .map((h) => (
                     <Fact key={h.coin} label={date(h.time, true)}>
                       {h.kind === 'clawback' ? 'Stop · ' : ''}
-                      {balance(data, h.amount, n)}
+                      {balance(data, h.amount)}
                     </Fact>
                   ))}
               </div>

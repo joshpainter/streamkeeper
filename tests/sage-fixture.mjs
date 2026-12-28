@@ -1,18 +1,21 @@
 // Emit only the public inputs for the browser's simulated Sage bridge.
 import { Clvm, Simulator, Address } from 'chia-wallet-sdk-wasm'
+import { issue } from './simulator.ts'
+import { launch } from '../src/spends.ts'
+import { hex, parseId } from '../src/model.ts'
 const sim = new Simulator()
 const ctx = new Clvm()
 const u = sim.bls(3_000_000_000_000n)
 const coin = u.coin
-const hex = (b) => Buffer.from(b).toString('hex')
+const coinJSON = (c) => ({
+  parent_coin_info: hex(c.parentCoinInfo),
+  puzzle_hash: hex(c.puzzleHash),
+  amount: String(c.amount),
+})
 const fixture = {
   recipient: new Address(sim.bls(10n).puzzleHash, 'txch').encode(),
   input: {
-    coin: {
-      parent_coin_info: hex(coin.parentCoinInfo),
-      puzzle_hash: hex(coin.puzzleHash),
-      amount: String(coin.amount),
-    },
+    coin: coinJSON(coin),
     coinName: hex(coin.coinId()),
     puzzle: hex(ctx.standardSpend(u.pk, ctx.delegatedSpend([])).puzzle.serialize()),
     confirmedBlockIndex: 10,
@@ -20,4 +23,34 @@ const fixture = {
     lineageProof: null,
   },
 }
-process.stdout.write(JSON.stringify(fixture))
+// The simulated stream earns its first mojo ten seconds after launch.
+function sample(cat) {
+  const start = 1_800_000_000
+  const sender = sim.bls(25000n)
+  const token = cat ? issue(sim, sender) : undefined
+  const assetId = token?.info.assetId
+  const { id, spends } = launch([{ coin: token?.coin ?? sender.coin, pk: sender.pk, cat: token }], {
+    network: 'testnet11',
+    recipient: u.puzzleHash,
+    assetId,
+    start,
+    end: start + 100,
+    amount: 10n,
+    fee: 0n,
+  })
+  sim.spendCoins(spends, [sender.sk])
+  const eve = sim.coinState(parseId(id).hash).coin
+  const spend = sim.coinSpend(eve.parentCoinInfo)
+  return {
+    start,
+    id,
+    assetId: assetId && hex(assetId),
+    record: { coin: coinJSON(eve), confirmed_block_index: 120, spent_block_index: 0, timestamp: start },
+    spend: {
+      coin: coinJSON(spend.coin),
+      puzzle_reveal: hex(spend.puzzleReveal),
+      solution: hex(spend.solution),
+    },
+  }
+}
+process.stdout.write(JSON.stringify({ ...fixture, stream: sample(false), cat: sample(true) }))

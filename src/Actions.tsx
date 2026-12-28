@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   CalendarClock,
@@ -22,7 +22,8 @@ import {
   type Entry,
   type Row,
 } from './model'
-import { balance, date, Detail, ErrorLine, Fact, message, Modal, name } from './components'
+import { assetKey, type TokenDisplay } from './tokens'
+import { AssetDetails, date, Detail, ErrorLine, Fact, message, Modal } from './components'
 import type { Session } from './sage'
 import type { Prepared } from './transactions'
 
@@ -64,12 +65,14 @@ function FormRate({
 
 interface Props {
   mode: ActionMode
+  display: TokenDisplay
+  setDraft: (id: string) => void
   session: Session
   close: () => void
   save: (e: Entry) => void
   refresh: (id: string) => void
 }
-export function Actions({ mode, session: s, close, save, refresh }: Props) {
+export function Actions({ mode, display, setDraft, session: s, close, save, refresh }: Props) {
   const { network } = s
   const symbol = currency(network)
   const row = mode.kind === 'create' ? undefined : mode.row
@@ -92,12 +95,17 @@ export function Actions({ mode, session: s, close, save, refresh }: Props) {
   const [attempted, setAttempted] = useState(false)
   const [confirm, setConfirm] = useState(false)
   const precision = data ? scale(data) : cat ? 3 : 12
-  const ticker = (data ? data.assetId : cat) ? 'CAT' : symbol
   const title = mode.kind === 'create' ? 'New stream' : stop ? 'Stop stream' : 'Claim payment'
   const from = scheduled ? Date.parse(start) / 1000 : now()
   const to = Date.parse(end) / 1000
   const enabled = !!s.client && s.wallet?.kind === 'bls'
   const selectedAsset = data?.assetId ?? (cat ? asset.trim() : undefined)
+  const draft = cat ? assetKey(asset) : ''
+  useEffect(() => {
+    setDraft(draft)
+    return () => setDraft('')
+  }, [draft, setDraft])
+  const ticker = selectedAsset !== undefined ? (display.catInfo(selectedAsset)?.ticker ?? 'CAT') : symbol
 
   async function prepare(event: FormEvent) {
     event.preventDefault()
@@ -116,8 +124,7 @@ export function Actions({ mode, session: s, close, save, refresh }: Props) {
           to <= now() + 60
         )
           throw Error('Choose a future start or Start now. Allow at least a minute before the end.')
-        if (cat && !/^(0x)?[\da-fA-F]{64}$/.test(asset.trim()))
-          throw Error('A CAT asset ID has 64 hexadecimal characters.')
+        if (cat && !draft) throw Error('A CAT asset ID has 64 hexadecimal characters.')
         const plan = {
           network,
           recipient: addressHash(recipient, network),
@@ -193,7 +200,7 @@ export function Actions({ mode, session: s, close, save, refresh }: Props) {
               {units(built.fee, 12)} {symbol} ({String(built.fee)} mojos)
             </Fact>
           </div>
-          {selectedAsset && <Detail title="CAT asset ID" value={hex(bytes(selectedAsset, 32))} />}
+          {selectedAsset && <AssetDetails id={hex(bytes(selectedAsset, 32))} display={display} />}
           <Detail title="Recipient" value={data?.recipient ?? recipient.trim()} />
           {built.clawback || data?.clawback ? (
             <Detail title="Clawback address" value={built.clawback ?? data!.clawback!} />
@@ -236,10 +243,11 @@ export function Actions({ mode, session: s, close, save, refresh }: Props) {
         <form className="stack" onSubmit={prepare}>
           {row && data ? (
             <>
-              <h3>{name(row)}</h3>
+              <h3 className="wrap">{display.name(row)}</h3>
+              {data.assetId && <AssetDetails id={data.assetId} display={display} />}
               <Detail title="Recipient" value={data.recipient} />
               {stop && data.clawback && <Detail title="Clawback address" value={data.clawback} />}
-              <Fact label="Remaining">{balance(data, data.remaining, network)}</Fact>
+              <Fact label="Remaining">{display.balance(data, data.remaining)}</Fact>
               <p className="note">
                 {stop
                   ? 'The recipient gets the amount earned through the cutoff. The rest returns to the clawback address. We allow ten minutes for confirmation, or use the start time if later.'
@@ -300,6 +308,7 @@ export function Actions({ mode, session: s, close, save, refresh }: Props) {
                     onChange={(e) => setAsset(e.target.value)}
                     placeholder="64-character hex ID"
                   />
+                  {draft && <small className="token-name">{display.catTitle(asset)}</small>}
                   <small>Standard CATs use three decimal places.</small>
                 </label>
               )}

@@ -36,9 +36,11 @@ import {
   type Stream,
   now,
 } from './model'
-import { ErrorLine, Modal, name, date, token, balance } from './components'
+import { ErrorLine, Modal, date } from './components'
 import { Backups, Details, ImportBox } from './Library'
 import { Actions, type ActionMode } from './Actions'
+import type { TokenDisplay } from './tokens'
+import { useTokenNames } from './useTokenNames'
 import { Landscape } from './Landscape'
 import { examples } from './samples'
 import { useLibrary } from './useLibrary'
@@ -62,6 +64,7 @@ function Direction({ stream }: { stream?: Stream }) {
 
 function Hero({
   rows,
+  display,
   network,
   time,
   start,
@@ -69,6 +72,7 @@ function Hero({
   tryDemo,
 }: {
   rows: Row[]
+  display: TokenDisplay
   network: Network
   time: number
   start: () => void
@@ -102,7 +106,11 @@ function Hero({
                   >
                     {assets.map((a) => (
                       <option key={a} value={a}>
-                        {a === 'base' ? (network === 'mainnet' ? 'XCH' : 'TXCH') : 'CAT ' + short(a, 5)}
+                        {a === 'base'
+                          ? network === 'mainnet'
+                            ? 'XCH'
+                            : 'TXCH'
+                          : display.catTitle(a) + ' · ' + short(a, 5)}
                       </option>
                     ))}
                   </select>
@@ -111,11 +119,14 @@ function Hero({
               )}
             </div>
             <h1 className="total">
-              {units(sum, scale(first))} <span>{token(first, network)}</span>
+              {units(sum, scale(first))} <span>{display.token(first)}</span>
             </h1>
             <p>
               {count} {own.length ? 'incoming' : 'tracked'} stream{count === 1 ? '' : 's'}{' '}
-              {first.assetId ? '· ' + short(first.assetId, 7) : ''} · Live estimate
+              {first.assetId
+                ? '· ' + display.catTitle(first.assetId) + ' · ' + short(first.assetId, 7)
+                : ''}{' '}
+              · Live estimate
             </p>
           </>
         ) : (
@@ -145,7 +156,17 @@ function Hero({
     </section>
   )
 }
-function StreamRow({ r, n, time, open }: { r: Row; n: Network; time: number; open: () => void }) {
+function StreamRow({
+  r,
+  display,
+  time,
+  open,
+}: {
+  r: Row
+  display: TokenDisplay
+  time: number
+  open: () => void
+}) {
   const s = r.data
   const progress = s ? Number(((paid(s) + accrued(s, time)) * 10000n) / s.total) / 100 : 0
   const state = s && status(s, time)
@@ -154,10 +175,20 @@ function StreamRow({ r, n, time, open }: { r: Row; n: Network; time: number; ope
       <span className="identity">
         <Direction stream={s} />
         <span>
-          <strong>{name(r)}</strong>
-          <small>
+          <strong>{display.name(r)}</strong>
+          <small className={s?.assetId ? 'cat-meta' : undefined}>
             {s ? roles[s.role][0] : r.error ? 'Not synced' : 'Loading'}
-            {s?.assetId ? ' · ' + short(s.assetId, 5) : r.label ? ' · ' + short(r.id, 8) : ''}
+            {s?.assetId ? (
+              <>
+                {r.label && ' · ' + (display.catInfo(s.assetId)?.name ?? 'Unlisted CAT')}
+                {' · '}
+                <span>{short(s.assetId, 5)}</span>
+              </>
+            ) : r.label ? (
+              ' · ' + short(r.id, 8)
+            ) : (
+              ''
+            )}
           </small>
         </span>
       </span>
@@ -168,7 +199,7 @@ function StreamRow({ r, n, time, open }: { r: Row; n: Network; time: number; ope
           </span>
           <span className="progress">
             <span>
-              <small>{balance(s, s.total, n, true)}</small>
+              <small>{display.balance(s, s.total, true)}</small>
               <small>{Math.floor(progress)}%</small>
             </span>
             <span className="bar">
@@ -176,7 +207,7 @@ function StreamRow({ r, n, time, open }: { r: Row; n: Network; time: number; ope
             </span>
           </span>
           <span className="money-cell">
-            <strong>{balance(s, accrued(s, time), n, true)}</strong>
+            <strong>{display.balance(s, accrued(s, time), true)}</strong>
             <small>
               {s.remaining
                 ? s.start > time
@@ -208,7 +239,15 @@ function StreamRow({ r, n, time, open }: { r: Row; n: Network; time: number; ope
   )
 }
 
-function Ledger({ rows, open, network }: { rows: Row[]; open: (id: string) => void; network: Network }) {
+function Ledger({
+  rows,
+  open,
+  display,
+}: {
+  rows: Row[]
+  open: (id: string) => void
+  display: TokenDisplay
+}) {
   const entries = rows
     .flatMap((row) => {
       const s = row.data
@@ -236,13 +275,13 @@ function Ledger({ rows, open, network }: { rows: Row[]; open: (id: string) => vo
               <span className="identity">
                 <Direction stream={row.data} />
                 <span>
-                  <strong>{name(row)}</strong>
+                  <strong>{display.name(row)}</strong>
                   <small>
                     {label} · {date(time, true)}
                   </small>
                 </span>
               </span>
-              <strong>{balance(row.data!, value, network)}</strong>
+              <strong>{display.balance(row.data!, value)}</strong>
               <ChevronRight className="chevron" />
             </button>
           ))
@@ -267,6 +306,8 @@ export function Dashboard({
   const [sample, demo] = useState<Row[]>([])
   const isDemo = sample.length > 0
   const rows = isDemo ? sample : library.rows
+  const names = useTokenNames(s, rows, isDemo)
+  const { display } = names
   const [tab, change] = useState('Streams')
   const [filter, select] = useState('All')
   const [query, search] = useState('')
@@ -287,6 +328,10 @@ export function Dashboard({
       return () => clearTimeout(t)
     }
   }, [toast])
+  function refresh(ids?: string[]) {
+    library.refresh(ids)
+    names.refresh()
+  }
   function reset() {
     show(null)
     open('')
@@ -315,9 +360,15 @@ export function Dashboard({
     const d = r.data
     if (
       query &&
-      ![r.label, r.id, d?.recipient, d?.clawback, d?.assetId, d && token(d, n)].some((v) =>
-        v?.toLowerCase().includes(query.toLowerCase()),
-      )
+      ![
+        r.label,
+        r.id,
+        d?.recipient,
+        d?.clawback,
+        d?.assetId,
+        d?.assetId && display.catTitle(d.assetId),
+        d && display.token(d),
+      ].some((v) => v?.toLowerCase().includes(query.toLowerCase()))
     )
       return false
     if (filter === 'All') return true
@@ -386,7 +437,7 @@ export function Dashboard({
             <button
               className="icon wallet"
               onClick={() => show('about')}
-              title={wallet?.name || 'Browser preview'}
+              title="Wallet and network"
               aria-label="Wallet and network"
             >
               <Wallet />
@@ -412,10 +463,11 @@ export function Dashboard({
         )}
         <ErrorLine error={library.error} />
         {tab === 'Activity' ? (
-          <Ledger rows={rows} open={open} network={n} />
+          <Ledger rows={rows} open={open} display={display} />
         ) : (
           <>
             <Hero
+              display={display}
               rows={rows}
               network={n}
               time={time}
@@ -468,7 +520,7 @@ export function Dashboard({
                         className="icon outline"
                         title="Refresh all"
                         aria-label="Refresh all"
-                        onClick={() => library.refresh()}
+                        onClick={() => refresh()}
                         disabled={busy}
                       >
                         <RefreshCw className={busy ? 'spin' : ''} />
@@ -497,7 +549,7 @@ export function Dashboard({
                     <span />
                   </div>
                   {filtered.map((r) => (
-                    <StreamRow key={r.id} r={r} n={n} time={time} open={() => open(r.id)} />
+                    <StreamRow key={r.id} r={r} display={display} time={time} open={() => open(r.id)} />
                   ))}
                   {!filtered.length && (
                     <div className="blank">
@@ -543,12 +595,39 @@ export function Dashboard({
               Coinset provides public chain records. Streamkeeper checks the stream puzzle and amounts
               locally. Data may lag the chain.
             </p>
-            <small>Streamkeeper v0.1.0 · CHIP-0041</small>
+            {wallet && !isDemo && (
+              <div className="box">
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={names.enabled}
+                    disabled={names.pending}
+                    aria-describedby="sage-names-help"
+                    onChange={(e) => void names.toggle(e.target.checked)}
+                  />
+                  Use Sage token names
+                </label>
+                <small id="sage-names-help">
+                  Sage’s <strong>Read transactions</strong> permission covers your full wallet history.
+                  Streamkeeper looks up one transaction per token to get its name and ticker. If there’s
+                  no match, it uses the bundled directory.
+                </small>
+                {names.pending && <small role="status">Checking permission in Sage…</small>}
+                {names.enabled && (
+                  <small>
+                    Turning this off stops lookups. Revoke the permission in Sage to remove access.
+                  </small>
+                )}
+                <ErrorLine error={names.error} />
+              </div>
+            )}
+            <small>Streamkeeper v0.1.1 · CHIP-0041</small>
           </div>
         </Modal>
       )}
       {selectedRow && (
         <Details
+          display={display}
           key={selected}
           row={selectedRow}
           time={time}
@@ -560,7 +639,7 @@ export function Dashboard({
             library.remove(selected)
             open('')
           }}
-          retry={() => library.refresh([selected])}
+          retry={() => refresh([selected])}
           act={(m) => {
             open('')
             act(m)
@@ -569,6 +648,8 @@ export function Dashboard({
       )}
       {action && (
         <Actions
+          display={display}
+          setDraft={names.setDraft}
           mode={action}
           session={isDemo ? { network: n } : s}
           close={() => act(undefined)}
@@ -576,7 +657,7 @@ export function Dashboard({
             library.add([e], false)
             reset()
           }}
-          refresh={(id) => library.refresh([id])}
+          refresh={(id) => refresh([id])}
         />
       )}
       {toast && (

@@ -29,6 +29,14 @@ A stream ID identifies the original streaming coin. Streamkeeper follows its con
 - **Claim payment** requests the accrued portion. A claim needs a spendable base coin to authorize the recipient, even with a zero fee. Each claim requires a separate Sage approval. There is no unattended signing.
 - **Stop stream** sends the earned portion to the recipient and returns the rest to the clawback address. The cutoff allows ten minutes for confirmation, or uses the scheduled start if later. Review the exact split before approval.
 
+## Token names
+
+Streamkeeper shows a CAT's name and ticker alongside its asset ID. The default is a [Dexie mainnet directory](https://api.dexie.space/v1/assets?page_size=100&page=1&type=cat) included with the app. New listings appear when you install a release with a refreshed directory. Existing streams pick up the new labels automatically. No wallet or stream information is sent to Dexie. Maintainers can update the snapshot with `node scripts/sync-tokens.mjs` before a release.
+
+To use your own names, open a CAT in Sage and choose **More options → Edit**. In Streamkeeper, select the wallet icon, turn on **Use Sage token names** and approve **Read transactions**. This preference starts off for each wallet and network. Sage grants access to the wallet's entire transaction history. Streamkeeper requests one transaction filtered by the full asset ID for each distinct CAT in your streams or creation form. It uses only the matching token's name and ticker and keeps those labels in memory. Refresh streams or reopen the app after changing a name. Turning the setting off stops lookups and clears those names. To revoke access, remove the permission in Sage.
+
+If there is no matching transaction or permission, the app uses the bundled directory. CATs without a known name, including Testnet11 tokens without a Sage label, appear as **Unlisted CAT**. Names and tickers are display hints. Check the full asset ID before signing.
+
 ## Data and limitations
 
 IDs and labels are kept in local webview storage by network and wallet fingerprint. Only the selected network's Coinset API receives coin IDs and block heights for lookups. Coinset is trusted for chain inclusion, ordering, and freshness. Streamkeeper runs no account server, requests no secret key and has no analytics. Back up IDs before clearing storage, changing installations or switching devices.

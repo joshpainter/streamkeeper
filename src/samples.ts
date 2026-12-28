@@ -31,7 +31,7 @@ export function examples(network: Network): Row[] {
         total,
         remaining: total - paid,
         returned: 0n,
-        assetId: cat ? 'ed7813a4'.repeat(8) : undefined,
+        assetId: cat ? 'a628c1c2c6fcb74d53746157e438e108eab5c0bb3e5c80ff9b1910b3e4832913' : undefined,
         history: paid ? [{ kind: 'claim', time: t + claimed * day, amount: paid, coin: id }] : [],
       },
     }

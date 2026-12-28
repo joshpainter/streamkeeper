@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircle, Check, Copy, X } from 'lucide-react'
-import { currency, short, scale, units, type Network, type Row, type Stream } from './model'
+import type { TokenDisplay } from './tokens'
 
 export const message = (e: unknown) =>
   e instanceof Error ? e.message : typeof e === 'string' ? e : 'Request failed. Please try again.'
@@ -11,10 +11,6 @@ export const date = (seconds: number, long = false) =>
     year: 'numeric',
     ...(long ? { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' } : {}),
   })
-export const name = (s: Row) => s.label || short(s.id, 13)
-export const token = (s: Stream, n: Network) => (s.assetId ? 'CAT' : currency(n))
-export const balance = (s: Stream, value: bigint, n: Network, compact = false) =>
-  units(value, scale(s), compact ? 6 : scale(s)) + ' ' + token(s, n)
 export function ErrorLine({ error }: { error: string }) {
   return error ? (
     <p className="error" role="alert">
@@ -127,5 +123,14 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
       <span>{label}</span>
       <strong>{children}</strong>
     </div>
+  )
+}
+
+export function AssetDetails({ id, display }: { id: string; display: TokenDisplay }) {
+  return (
+    <>
+      <Fact label="Token">{display.catTitle(id)}</Fact>
+      <Detail title="CAT asset ID" value={id} />
+    </>
   )
 }

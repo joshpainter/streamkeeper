@@ -15,9 +15,19 @@ function App() {
   }, [])
   useEffect(() => {
     const c = session?.client
-    if (!c) return
-    const theme = (v: { name: string; mostLike?: string | null }) => {
-      document.documentElement.dataset.theme = (v.mostLike || v.name).toLowerCase().includes('dark')
+    if (!c) {
+      const preference = window.matchMedia('(prefers-color-scheme: dark)')
+      const apply = () => {
+        document.documentElement.dataset.theme = preference.matches ? 'dark' : 'light'
+      }
+      apply()
+      preference.addEventListener('change', apply)
+      return () => preference.removeEventListener('change', apply)
+    }
+    const theme = (v: { name: string; mostLike?: string | null; inherits?: string | null }) => {
+      document.documentElement.dataset.theme = (v.mostLike || v.inherits || v.name)
+        .toLowerCase()
+        .includes('dark')
         ? 'dark'
         : 'light'
     }
