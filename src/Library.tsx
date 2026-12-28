@@ -17,6 +17,7 @@ import {
   cleanLabel,
   networkName,
   paid,
+  pendingLabel,
   readEntries,
   scale,
   status,
@@ -246,7 +247,8 @@ export function Details({
   const [error, setError] = useState('')
   const data = row.data
   const canClaim = !!data && !demo && mayAct(s, data, false)
-  const checkTime = canClaim && !row.loading && !row.error
+  const confirming = !!row.pending && row.pending.until > time
+  const checkTime = canClaim && !row.loading && !row.error && !confirming
   const block = useBlockTime(s.network, checkTime)
   const cutoff = data && block.timestamp ? claimTime(data, block.timestamp, time) : undefined
   const claimable = data ? accrued(data, cutoff ?? time) : 0n
@@ -296,6 +298,13 @@ export function Details({
           </div>
         )}
         <ErrorLine area="Stream details" error={error || row.error || block.error || ''} />
+        {row.pending && (
+          <p className="note" role="status">
+            {confirming
+              ? pendingLabel(row.pending) + '. Checking for confirmation automatically.'
+              : 'Confirmation is taking longer than expected. Check Sage before trying again.'}
+          </p>
+        )}
         {data && (
           <>
             <div className="box">
@@ -339,7 +348,7 @@ export function Details({
                 {mayAct(s, data, true) && time < data.end && (
                   <button
                     className="outline danger grow"
-                    disabled={row.loading || !!row.error}
+                    disabled={row.loading || !!row.error || confirming}
                     onClick={() => act({ kind: 'stop', row })}
                   >
                     Stop stream

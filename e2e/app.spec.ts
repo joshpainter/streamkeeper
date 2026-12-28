@@ -15,7 +15,14 @@ test.beforeEach(async ({ page }) => {
 test('demo is isolated, filterable and fits narrow screens', async ({ page }) => {
   await page.goto('/')
   await page.getByText('Try demo').click()
+  const filters = page.locator('.filters button')
+  await expect(filters).toHaveText(['Active', 'Incoming', 'Outgoing', 'Closed', 'All'])
+  await expect(filters.first()).toHaveAttribute('aria-pressed', 'true')
+  await expect(page.locator('.stream-row')).toHaveCount(3)
+  await filters.last().click()
   await expect(page.locator('.stream-row')).toHaveCount(5)
+  await page.getByRole('button', { name: 'Streamkeeper', exact: true }).click()
+  await expect(filters.first()).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: 'Incoming', exact: true }).click()
   await expect(page.locator('.stream-row')).toHaveCount(4)
   await page.getByPlaceholder('Find a stream').fill('spacebucks')
@@ -58,6 +65,8 @@ test('invalid input, failed lookup, restore, merge and local removal', async ({ 
   await expect(page.getByRole('status')).toHaveText('1 valid stream ID')
   await expect(submit).toBeEnabled()
   await submit.click()
+  await expect(page.locator('.filters button')).toHaveText(['Active', 'Closed', 'All'])
+  await expect(page.locator('.filters button').first()).toHaveAttribute('aria-pressed', 'true')
   await expect(page.locator('.list .error')).toContainText('503')
   await expect(page.locator('.list .report')).toHaveAttribute('href', /Coinset\+HTTP\+503/)
   await page.getByRole('button', { name: 'Import', exact: true }).click()
@@ -121,7 +130,7 @@ async function mockSage(page: Page, network = 'testnet11') {
     ),
   )
   await page.addInitScript(
-    ({ input, network, catInput, assetId }) => {
+    ({ input, network, catInput, assetId, sender }) => {
       const wallet = { name: 'Test wallet', kind: 'bls', fingerprint: 1234, network_id: network }
       const listeners = new Set<(event: { full: string[] }) => void>()
       const changed = (event: { full: string[] }) => listeners.forEach((listener) => listener(event))
@@ -236,9 +245,10 @@ async function mockSage(page: Page, network = 'testnet11') {
               if (query.assetId !== assetId) throw Error('Unexpected CAT ID')
               return [catInput]
             },
+            getDerivations: async () => ({ total: 1, derivations: [sender] }),
             signCoinSpends: async () => {
               calls.push('sign')
-              if (!approved && !sessionStorage.rejectTime) {
+              if (!approved && !sessionStorage.rejectTime && !sessionStorage.simulateSuccess) {
                 approved = true
                 throw Error('Rejected in Sage')
               }
@@ -254,7 +264,13 @@ async function mockSage(page: Page, network = 'testnet11') {
         },
       })
     },
-    { input: fixture.input, network, catInput: fixture.catInput, assetId: fixture.cat.assetId },
+    {
+      input: fixture.input,
+      network,
+      catInput: fixture.catInput,
+      assetId: fixture.cat.assetId,
+      sender: fixture.changes.sender,
+    },
   )
   return fixture
 }
@@ -822,4 +838,188 @@ test('wallet CATs allow a manual ID if every balance is locked and remember when
   await page.getByText('New stream').click()
   await expect(toggle).not.toBeChecked()
   expect(await page.evaluate(() => (window as Window & { queries?: object[] }).queries)).toEqual([])
+})
+
+test('two existing grants enable CATs automatically, a single grant never prompts or scans', async ({
+  page,
+}) => {
+  await mockSage(page)
+  const toggle = page.getByRole('checkbox', { name: 'Show wallet CATs' })
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls)
+  const queries = () => page.evaluate(() => (window as Window & { queries?: unknown[] }).queries)
+  await page.goto('/')
+  await page.evaluate(() => {
+    sessionStorage.granted = 'yes'
+  })
+  await page.getByText('New stream').click()
+  await expect(toggle).not.toBeChecked()
+  expect(await calls()).toEqual([])
+  expect(await queries()).toEqual([])
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    sessionStorage.balances = 'yes'
+  })
+  await page.getByText('New stream').click()
+  await expect(toggle).toBeChecked()
+  await expect(page.locator('optgroup option')).toContainText('Garden rewards')
+  expect(await calls()).toEqual([])
+  await toggle.uncheck()
+  await page.reload()
+  await page.getByText('New stream').click()
+  await expect(toggle).not.toBeChecked()
+  expect(await queries()).toEqual([])
+  expect(await calls()).toEqual([])
+})
+
+async function trackedStream(page: Page, initial: 0 | 1 = 0) {
+  const { changes } = await mockSage(page)
+  const chain = { confirmed: Number(initial), offline: false, records: [] as string[][], spends: 0 }
+  await page.clock.install({ time: new Date((changes.start + (initial ? 160 : 100)) * 1000) })
+  await page.route('https://*.coinset.org/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    const request = route.request().postDataJSON()
+    if (path === '/get_blockchain_state') return route.fulfill({ json: state(changes.start + 100) })
+    if (path === '/get_coin_records_by_names') {
+      chain.records.push(request.names)
+      if (chain.offline) return route.fulfill({ status: 503 })
+      expect(request.include_spent_coins).toBe(true)
+      const coin_records = request.names.flatMap((name: string) => {
+        const index = changes.ids.indexOf(name)
+        if (index < 0 || index > chain.confirmed) return []
+        return [
+          {
+            coin: changes.coins[index],
+            confirmed_block_index: 120 + index,
+            spent_block_index: index < chain.confirmed ? 121 + index : 0,
+            timestamp: changes.start + index * 100,
+          },
+        ]
+      })
+      return route.fulfill({ json: { success: true, coin_records } })
+    }
+    if (path === '/get_puzzle_and_solution') {
+      chain.spends++
+      return route.fulfill({
+        json: { success: true, coin_solution: changes.solutions[request.height - 120] },
+      })
+    }
+    return route.fulfill({ status: 503 })
+  })
+  await page.goto('/')
+  await page.evaluate(() => {
+    sessionStorage.simulateSuccess = 'yes'
+  })
+  await page.getByLabel('Stream IDs or links').fill(changes.id)
+  await page.getByRole('button', { name: 'Import streams', exact: true }).click()
+  await expect(page.locator('.money-cell')).toBeVisible()
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls)
+  const dialog = page.getByRole('dialog')
+  const sign = dialog.getByRole('button', { name: 'Sign and submit in Sage' })
+  async function review(kind: string) {
+    await page.locator('.stream-row').click()
+    await dialog.getByRole('button', { name: kind, exact: true }).click()
+    await dialog.getByRole('checkbox', { name: 'Use suggested fee' }).uncheck()
+    await dialog.getByText('Review in Testnet11').click()
+    await dialog.getByRole('checkbox', { name: /I checked/ }).check()
+    await expect(sign).toBeEnabled()
+  }
+  async function submit() {
+    await sign.click()
+    await expect(dialog).toContainText('check for confirmation automatically')
+    await dialog.getByRole('button', { name: 'Done' }).click()
+  }
+  return { chain, changes, calls, dialog, sign, review, submit }
+}
+
+test('a pending claim survives early checks, then its new coin tracks an external stop', async ({
+  page,
+}) => {
+  const { chain, changes, calls, dialog, review, submit } = await trackedStream(page)
+  await review('Claim payment')
+  await submit()
+  const row = page.locator('.stream-row')
+  await expect(row).toContainText('Claim pending')
+  await row.click()
+  const claim = dialog.getByRole('button', { name: 'Claim payment' })
+  await expect(claim).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Refresh', exact: true }).click()
+  await expect(dialog.getByRole('button', { name: 'Refresh', exact: true })).toBeEnabled()
+  await expect(claim).toBeDisabled()
+  const count = chain.records.length
+  const spends = chain.spends
+  await page.clock.fastForward(16_000)
+  await expect.poll(() => chain.records.length).toBe(count + 1)
+  await expect(dialog).toContainText('Claim pending')
+  expect(chain.spends).toBe(spends)
+  chain.confirmed = 1
+  await page.clock.fastForward(16_000)
+  await expect(dialog).toContainText('Payment history · 1')
+  await expect(dialog).not.toContainText('Claim pending')
+  await expect(dialog.locator('.fact').filter({ hasText: 'Paid out' })).toContainText(
+    '0.0000000001 TXCH',
+  )
+  await page.keyboard.press('Escape')
+  const beforeStop = chain.records.length
+  chain.confirmed = 2
+  await page.clock.fastForward(61_000)
+  await expect(page.getByText('No active streams.', { exact: false })).toBeVisible()
+  expect(chain.records[beforeStop]).toEqual([changes.ids[1]])
+  await page.getByRole('button', { name: 'Closed', exact: true }).click()
+  await expect(row).toContainText('Stopped')
+  await page.getByRole('button', { name: 'Activity', exact: true }).click()
+  await expect(page.locator('.event').first()).toContainText('Stopped')
+  const afterStop = chain.records.length
+  await page.clock.fastForward(121_000)
+  expect(chain.records).toHaveLength(afterStop)
+  expect(await calls()).toEqual(['sign', 'send'])
+})
+
+test('a submitted stop is automatically reflected in the open details and Closed filter', async ({
+  page,
+}) => {
+  const { chain, calls, dialog, review, submit } = await trackedStream(page, 1)
+  await review('Stop stream')
+  await submit()
+  await expect(page.locator('.stream-row')).toContainText('Stop pending')
+  await page.locator('.stream-row').click()
+  await expect(dialog.getByRole('button', { name: 'Stop stream' })).toBeDisabled()
+  chain.confirmed = 2
+  await page.clock.fastForward(16_000)
+  await expect(dialog).toContainText('Payment history · 2')
+  await expect(dialog.locator('.status')).toHaveText('Stopped')
+  await expect(dialog).toContainText('Returned')
+  await expect(dialog.getByRole('button', { name: 'Stop stream' })).toHaveCount(0)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: 'Show all streams' }).click()
+  await expect(page.locator('.stream-row')).toContainText('Stopped')
+  await expect(page.locator('.filters button').last()).toHaveAttribute('aria-pressed', 'true')
+  expect(await calls()).toEqual(['sign', 'send'])
+})
+
+test('automatic checks retry outages, pause when hidden, and invalidate a stale review on return', async ({
+  page,
+}) => {
+  const { chain, review, sign, calls, dialog } = await trackedStream(page)
+  chain.offline = true
+  await page.clock.fastForward(61_000)
+  await expect(page.getByRole('alert')).toContainText('check for stream updates')
+  await expect(page.locator('.stream-row')).toContainText('Active')
+  chain.offline = false
+  await page.clock.fastForward(61_000)
+  await expect(page.getByRole('alert')).toHaveCount(0)
+  await review('Claim payment')
+  const visibility = (hidden: boolean) =>
+    page.evaluate((hidden) => {
+      Object.defineProperty(document, 'hidden', { configurable: true, value: hidden })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, hidden)
+  await visibility(true)
+  const count = chain.records.length
+  chain.confirmed = 1
+  await page.clock.fastForward(65_000)
+  expect(chain.records).toHaveLength(count)
+  await visibility(false)
+  await expect(dialog.getByRole('alert')).toContainText('Stream changed')
+  await expect(sign).toBeDisabled()
+  expect(await calls()).toEqual([])
 })

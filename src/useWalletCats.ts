@@ -9,26 +9,29 @@ const allowed = (full: string[]) => permissions.every((permission) => full.inclu
 // Keep this choice separate from the one-record-per-token name lookup.
 export function useWalletCats(session?: Session) {
   const key = session && scope(session) + ':walletCats'
-  const [choice, setChoice] = useState<'off' | 'restore' | 'ask'>(() => {
+  const [choice, setChoice] = useState<'off' | 'auto' | 'ask'>(() => {
     try {
-      if (key && localStorage.getItem(key) === 'on') return 'restore'
+      // An explicit opt-out wins even if Sage still grants both permissions.
+      if (key && localStorage.getItem(key) !== 'off') return 'auto'
     } catch {
-      // Manual asset entry is always available.
+      // If the preference is unavailable, wait for an explicit choice.
     }
     return 'off'
   })
+  const [enabled, setEnabled] = useState(false)
   const [items, setItems] = useState<WalletCat[]>([])
-  const [loading, setLoading] = useState(choice !== 'off')
+  const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
 
   function toggle(on: boolean) {
+    setEnabled(on)
     setError('')
     setItems([])
     setLoading(on)
     setChoice(on ? 'ask' : 'off')
     if (!on && key) {
       try {
-        localStorage.removeItem(key)
+        localStorage.setItem(key, 'off')
       } catch {
         setError('Could not save the wallet CAT preference on this device.')
       }
@@ -41,20 +44,26 @@ export function useWalletCats(session?: Session) {
     const { signal } = controller
     function disable() {
       controller.abort()
-      toggle(false)
+      setEnabled(false)
+      setChoice('off')
+      setItems([])
+      setLoading(false)
+      setError('')
     }
     const off = session.client.app.onGrantedCapabilitiesChange(({ full }) => {
       if (!allowed(full)) disable()
     })
     async function load(s: Session, storageKey: string) {
-      setLoading(true)
       try {
+        // Opening New stream may check grants, never request them.
         const client = choice === 'ask' ? await request(s, permissions) : await currentClient(s)
         if (signal.aborted) return
         const granted = await client.app.getCapabilities()
         if (signal.aborted) return
         if (!allowed(granted)) return disable()
-        localStorage.setItem(storageKey, 'on')
+        if (choice === 'ask') localStorage.setItem(storageKey, 'on')
+        setEnabled(true)
+        setLoading(true)
         const result = await walletCats(client, s.network, signal)
         await currentClient(s)
         if (signal.aborted) return
@@ -78,5 +87,5 @@ export function useWalletCats(session?: Session) {
       off()
     }
   }, [session, key, choice])
-  return { enabled: choice !== 'off', loading, items, error, toggle }
+  return { enabled, loading, items, error, toggle }
 }

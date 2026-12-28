@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { backup, mergeEntries, readEntries, type Entry, type Row } from './model'
+import { backup, mergeEntries, now, readEntries, type Entry, type Row } from './model'
+import { useStreamUpdates } from './useStreamUpdates'
 import { loadStream, scope, type Session } from './sage'
 import { message } from './components'
 
@@ -25,7 +26,8 @@ export function useLibrary(session: Session) {
     (ids?: string[]) => {
       const active = running.current
       const waiting = queue.current
-      for (const id of ids ?? entries.current.map((e) => e.id)) if (!active.has(id)) waiting.add(id)
+      const savedIds = new Set(entries.current.map((e) => e.id))
+      for (const id of ids ?? savedIds) if (savedIds.has(id) && !active.has(id)) waiting.add(id)
       const pending = new Set(waiting)
       setRows((rows) => rows.map((r) => (pending.has(r.id) ? { ...r, loading: true } : r)))
       function drain() {
@@ -35,8 +37,15 @@ export function useLibrary(session: Session) {
           const controller = new AbortController()
           active.set(id, controller)
           const update = (patch: Partial<Row>) => {
-            if (!controller.signal.aborted)
-              setRows((rows) => rows.map((r) => (r.id === id ? { ...r, ...patch, loading: false } : r)))
+            if (controller.signal.aborted) return
+            setRows((rows) =>
+              rows.map((r) => {
+                if (r.id !== id) return r
+                // A manual refresh before confirmation must not clear a pending claim.
+                const advanced = patch.data && (!r.data || patch.data.liveCoinId !== r.data.liveCoinId)
+                return { ...r, ...patch, loading: false, pending: advanced ? undefined : r.pending }
+              }),
+            )
           }
           void loadStream(session, id, controller.signal)
             .then((data) => update({ data, error: undefined }))
@@ -62,6 +71,16 @@ export function useLibrary(session: Session) {
       active.clear()
     }
   }, [refresh])
+
+  const updateError = useStreamUpdates(session.network, rows, refresh)
+  function submitted(id: string, kind: 'create' | 'claim' | 'stop', previous?: string) {
+    const pending = { kind, until: now() + 600 }
+    setRows((rows) =>
+      rows.map((row) =>
+        row.id === id && row.data?.liveCoinId === previous ? { ...row, pending } : row,
+      ),
+    )
+  }
 
   function store(next: Entry[]) {
     if (saved.error) throw Error(saved.error)
@@ -89,5 +108,5 @@ export function useLibrary(session: Session) {
   function rename(id: string, label: string) {
     store(entries.current.map((r) => (r.id === id ? { ...r, label } : r)))
   }
-  return { rows, error: saved.error, add, rename, remove, refresh }
+  return { rows, error: saved.error, updateError, add, rename, remove, refresh, submitted }
 }

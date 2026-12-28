@@ -1,7 +1,8 @@
 // Emit only the public inputs for the browser's simulated Sage bridge.
 import { Clvm, Simulator, Address } from 'chia-wallet-sdk-wasm'
 import { issue } from './simulator.ts'
-import { launch } from '../src/spends.ts'
+import { launch, settle } from '../src/spends.ts'
+import { parseLaunch } from '../src/chain.ts'
 import { hex, parseId } from '../src/model.ts'
 const sim = new Simulator()
 const ctx = new Clvm()
@@ -70,6 +71,51 @@ function sample(cat) {
     },
   }
 }
+// Three confirmed states for the browser's mock Coinset endpoint. The second
+// spend consumes the continuation coin, not the original stream ID.
+function lifecycle() {
+  const start = 1_800_000_000
+  const sender = sim.bls(20000n)
+  const { id, spends } = launch([sender], {
+    network: 'testnet11',
+    recipient: u.puzzleHash,
+    clawback: sender.puzzleHash,
+    start,
+    end: start + 2000,
+    amount: 2000n,
+    fee: 0n,
+  })
+  sim.spendCoins(spends, [sender.sk])
+  const original = sim.coinState(parseId(id).hash).coin
+  const launchSpend = sim.coinSpend(original.parentCoinInfo)
+  const live = parseLaunch(launchSpend, original, 'testnet11', 120)
+  sim.setNextTimestamp(BigInt(start + 100))
+  sim.passTime(1n)
+  const payer = sim.bls(1000n)
+  sim.spendCoins(settle([payer], u.pk, live, start + 100, false, 0n), [u.sk, payer.sk])
+  const claim = sim.coinSpend(original.coinId())
+  const child = ctx.parseChildStreamedAsset(claim).streamedAsset
+  sim.setNextTimestamp(BigInt(start + 160))
+  sim.passTime(1n)
+  const second = sim.bls(1000n)
+  sim.spendCoins(settle([second], sender.pk, child, start + 760, true, 0n), [sender.sk, second.sk])
+  const stop = sim.coinSpend(child.coin.coinId())
+  return {
+    id,
+    start,
+    sender: {
+      address: new Address(sender.puzzleHash, 'txch').encode(),
+      public_key: hex(sender.pk.toBytes()),
+    },
+    ids: [original, child.coin].map((c) => '0x' + hex(c.coinId())),
+    coins: [original, child.coin].map(coinJSON),
+    solutions: [launchSpend, claim, stop].map((spend) => ({
+      coin: coinJSON(spend.coin),
+      puzzle_reveal: hex(spend.puzzleReveal),
+      solution: hex(spend.solution),
+    })),
+  }
+}
 const stream = sample(false)
 const cat = sample(true)
-process.stdout.write(JSON.stringify({ ...fixture, stream, cat }))
+process.stdout.write(JSON.stringify({ ...fixture, stream, cat, changes: lifecycle() }))

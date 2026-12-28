@@ -26,6 +26,7 @@ import {
   hasRecipient,
   networkName,
   paid,
+  pendingLabel,
   short,
   scale,
   status,
@@ -178,7 +179,7 @@ function StreamRow({
         <span>
           <strong>{display.name(r)}</strong>
           <small className={s?.assetId ? 'cat-meta' : undefined}>
-            {s ? roles[s.role][0] : r.error ? 'Not synced' : 'Loading'}
+            {s ? roles[s.role][0] : r.error ? 'Not synced' : r.pending ? 'Pending' : 'Loading'}
             {s?.assetId ? (
               <>
                 {r.label && ' · ' + (display.catInfo(s.assetId)?.name ?? 'Unlisted CAT')}
@@ -196,7 +197,9 @@ function StreamRow({
       {s ? (
         <>
           <span className="state">
-            <span className={'badge ' + state?.split(' ')[0]}>{r.error ? 'Stale' : state}</span>
+            <span className={'badge ' + state?.split(' ')[0]}>
+              {r.error ? 'Stale' : r.pending ? 'Pending' : state}
+            </span>
           </span>
           <span className="progress">
             <span>
@@ -210,13 +213,15 @@ function StreamRow({
           <span className="money-cell">
             <strong>{display.balance(s, accrued(s, time), true)}</strong>
             <small>
-              {s.remaining
-                ? s.start > time
-                  ? 'Starts ' + date(s.start)
-                  : time >= s.end
-                    ? 'Fully accrued'
-                    : 'Ends ' + date(s.end)
-                : state}
+              {r.pending
+                ? pendingLabel(r.pending)
+                : s.remaining
+                  ? s.start > time
+                    ? 'Starts ' + date(s.start)
+                    : time >= s.end
+                      ? 'Fully accrued'
+                      : 'Ends ' + date(s.end)
+                  : state}
             </small>
           </span>
         </>
@@ -227,6 +232,8 @@ function StreamRow({
               <LoaderCircle className="spin" />
               Checking history…
             </>
+          ) : r.pending ? (
+            pendingLabel(r.pending)
           ) : (
             <>
               <TriangleAlert />
@@ -261,7 +268,9 @@ function Ledger({
       const s = row.data
       if (!s) return []
       return [
-        { row, time: s.start, label: 'Stream start', value: s.total, coin: row.id },
+        ...(s.start <= now()
+          ? [{ row, time: s.start, label: 'Stream start', value: s.total, coin: row.id }]
+          : []),
         ...s.history.map((h) => ({
           row,
           time: h.time,
@@ -271,7 +280,6 @@ function Ledger({
         })),
       ]
     })
-    .filter((r) => r.time <= now())
     .sort((a, b) => b.time - a.time)
   return (
     <section className="content">
@@ -285,7 +293,8 @@ function Ledger({
                 <span>
                   <strong>{display.name(row)}</strong>
                   <small>
-                    {label} · {date(time, true)}
+                    {label} · {label === 'Stopped' && time > now() ? 'Paid through ' : ''}
+                    {date(time, true)}
                   </small>
                 </span>
               </span>
@@ -317,7 +326,7 @@ export function Dashboard({
   const names = useTokenNames(s, rows, isDemo)
   const { display } = names
   const [tab, change] = useState<'Streams' | 'Activity'>('Streams')
-  const [filter, select] = useState('All')
+  const [filter, select] = useState('Active')
   const [query, search] = useState('')
   const [modal, show] = useState<'import' | 'backup' | 'about' | null>(null)
   const [selected, open] = useState('')
@@ -343,7 +352,7 @@ export function Dashboard({
   function reset() {
     show(null)
     open('')
-    select('All')
+    select('Active')
     search('')
     change('Streams')
   }
@@ -363,7 +372,7 @@ export function Dashboard({
     }
     show('import')
   }
-  const filters = ['All', ...(wallet || isDemo ? ['Incoming', 'Outgoing'] : []), 'Active', 'Closed']
+  const filters = ['Active', ...(wallet || isDemo ? ['Incoming', 'Outgoing'] : []), 'Closed', 'All']
   const filtered = rows.filter((r) => {
     const d = r.data
     if (
@@ -380,16 +389,11 @@ export function Dashboard({
     )
       return false
     if (filter === 'All') return true
-    return (
-      d &&
-      (filter === 'Active'
-        ? status(d, time) === 'Active'
-        : filter === 'Closed'
-          ? !d.remaining
-          : filter === 'Incoming'
-            ? hasRecipient(d.role)
-            : canStop(d.role))
-    )
+    // New imports, pending launches and lookup failures must stay reachable.
+    if (filter === 'Active') return !d || status(d, time) === 'Active'
+    if (!d) return false
+    if (filter === 'Closed') return !d.remaining
+    return filter === 'Incoming' ? hasRecipient(d.role) : canStop(d.role)
   })
   return (
     <>
@@ -470,7 +474,7 @@ export function Dashboard({
             </button>
           </div>
         )}
-        <ErrorLine area="Watchlist" error={library.error} />
+        <ErrorLine area="Watchlist" error={library.error || library.updateError} />
         {tab === 'Activity' ? (
           <Ledger rows={rows} open={open} display={display} />
         ) : (
@@ -511,7 +515,12 @@ export function Dashboard({
               <section className="content">
                 <div className="toolbar">
                   <h2>
-                    Your streams <span>{rows.length}</span>
+                    Your streams{' '}
+                    <span>
+                      {filtered.length === rows.length
+                        ? rows.length
+                        : filtered.length + ' of ' + rows.length}
+                    </span>
                   </h2>
                   <div className="buttons">
                     <label className="search">
@@ -562,9 +571,15 @@ export function Dashboard({
                   ))}
                   {!filtered.length && (
                     <div className="blank">
-                      No matching streams.{' '}
-                      <button className="link" onClick={reset}>
-                        Clear filters
+                      {filter === 'Active' && !query ? 'No active streams.' : 'No matching streams.'}{' '}
+                      <button
+                        className="link"
+                        onClick={() => {
+                          search('')
+                          select('All')
+                        }}
+                      >
+                        Show all streams
                       </button>
                     </div>
                   )}
@@ -573,7 +588,7 @@ export function Dashboard({
                   <small className="foot">
                     {busy
                       ? 'Checking Coinset…'
-                      : 'Live estimates use your device clock. Open a stream to check the claimable amount.'}
+                      : 'Streams update automatically. Open a stream to check the claimable amount.'}
                   </small>
                 )}
               </section>
@@ -666,7 +681,17 @@ export function Dashboard({
             library.add([e], false)
             reset()
           }}
-          refresh={(id) => refresh([id])}
+          changed={
+            action.kind !== 'create' &&
+            rows.find((r) => r.id === action.row.id)?.data?.liveCoinId !== action.row.data?.liveCoinId
+          }
+          submitted={(id) =>
+            library.submitted(
+              id,
+              action.kind,
+              action.kind === 'create' ? undefined : action.row.data?.liveCoinId,
+            )
+          }
         />
       )}
       {toast && (

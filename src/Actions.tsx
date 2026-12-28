@@ -74,9 +74,19 @@ interface Props {
   session: Session
   close: () => void
   save: (e: Entry) => void
-  refresh: (id: string) => void
+  changed: boolean
+  submitted: (id: string) => void
 }
-export function Actions({ mode, display, setDraft, session: s, close, save, refresh }: Props) {
+export function Actions({
+  mode,
+  display,
+  setDraft,
+  session: s,
+  close,
+  save,
+  changed,
+  submitted,
+}: Props) {
   const { network } = s
   const symbol = currency(network)
   const row = mode.kind === 'create' ? undefined : mode.row
@@ -102,8 +112,12 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   const [built, setBuilt] = useState<Prepared>()
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState(false)
-  const [error, setError] = useState('')
+  const [failure, setError] = useState('')
   const [attempted, setAttempted] = useState(false)
+  const error =
+    changed && !attempted
+      ? 'Stream changed. Close this window and open the updated stream before continuing.'
+      : failure
   const [confirm, setConfirm] = useState(false)
   const precision = data ? scale(data) : cat ? 3 : 12
   const title = mode.kind === 'create' ? 'New stream' : stop ? 'Stop stream' : 'Claim payment'
@@ -123,7 +137,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
 
   async function prepare(event: FormEvent) {
     event.preventDefault()
-    if (!enabled || busy) return
+    if (!enabled || busy || changed) return
     setError('')
     setBusy('Preparing review…')
     try {
@@ -152,7 +166,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   }
 
   async function send() {
-    if (!built || busy || attempted || !confirm) return
+    if (!built || busy || attempted || !confirm || changed) return
     setError('')
     setBusy('Waiting for Sage…')
     try {
@@ -162,7 +176,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
         setAttempted(true)
       })
       setResult(true)
-      refresh(built.id)
+      submitted(built.id)
     } catch (e) {
       const early =
         built.kind === 'claim' && /assert_?seconds_?absolute_?failed/i.test(formatSageError(e))
@@ -187,7 +201,8 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
         <div className="stack">
           <div className="note">
             <CheckCircle2 />
-            Waiting for network confirmation. Refresh your streams to check the result.
+            Streamkeeper will check for confirmation automatically while the app is open. You can close
+            this dialog.
           </div>
           <Detail title="Stream ID" value={built.id} />
           <button className="primary" onClick={close}>
@@ -271,7 +286,11 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
               <ChevronLeft />
               Edit
             </button>
-            <button className="primary grow" onClick={send} disabled={!confirm || !!busy || attempted}>
+            <button
+              className="primary grow"
+              onClick={send}
+              disabled={!confirm || !!busy || attempted || changed}
+            >
               <ShieldCheck />
               {busy || 'Sign and submit in Sage'}
             </button>
@@ -459,7 +478,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
           </div>
           <ErrorLine area={title} error={error} />
           {enabled ? (
-            <button className="primary" disabled={!!busy}>
+            <button className="primary" disabled={!!busy || changed}>
               {busy || 'Review in ' + networkName(network)}
               <ArrowRight />
             </button>

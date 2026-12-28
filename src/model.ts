@@ -78,6 +78,7 @@ export interface Payment {
   coin: string
 }
 export interface Stream {
+  liveCoinId?: string
   recipient: string
   clawback?: string
   assetId?: string
@@ -93,8 +94,16 @@ export interface Stream {
 }
 export interface Row extends Entry {
   data?: Stream
+  pending?: { kind: 'create' | 'claim' | 'stop'; until: number }
   loading?: boolean
   error?: string
+}
+export function pendingLabel(pending: NonNullable<Row['pending']>) {
+  return pending.kind === 'claim'
+    ? 'Claim pending'
+    : pending.kind === 'stop'
+      ? 'Stop pending'
+      : 'Creation pending'
 }
 export const hasRecipient = (role: Role) => role === 'incoming' || role === 'both'
 export const canStop = (role: Role) => role === 'outgoing' || role === 'both'

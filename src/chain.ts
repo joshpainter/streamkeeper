@@ -10,7 +10,17 @@ import {
   catPuzzleHash,
   type Program,
 } from 'chia-wallet-sdk-wasm'
-import { addressPrefix, bytes, encode, hex, now, parseId, type Network, type Stream } from './model'
+import {
+  addressPrefix,
+  bytes,
+  encode,
+  hex,
+  now,
+  parseId,
+  type Network,
+  type Row,
+  type Stream,
+} from './model'
 
 export interface RecordState {
   coin: Coin
@@ -40,13 +50,49 @@ interface RPCResponse {
     timestamp: unknown
   }[]
 }
+async function records(network: Network, ids: string[], signal?: AbortSignal) {
+  const { coin_records } = await coinsetPost<RPCResponse>(
+    network,
+    'get_coin_records_by_names',
+    {
+      names: ids.map((id) => '0x' + id),
+      include_spent_coins: true,
+    },
+    signal,
+  )
+  if (!Array.isArray(coin_records)) throw Error('Missing coin records from Coinset.')
+  return coin_records
+}
+
+// Check only the current coin. A spend is a signal to re-verify the complete
+// stream, never enough on its own to change a balance or mark a stream closed.
+export async function changedStreams(network: Network, rows: Row[], signal: AbortSignal) {
+  const targets = new Map<string, Row>()
+  for (const row of rows) {
+    if (row.loading) continue
+    const id = row.data ? row.data.liveCoinId : hex(parseId(row.id).hash)
+    if (id) targets.set(id, row)
+  }
+  if (!targets.size) return []
+  const found = await records(network, [...targets.keys()], signal)
+  const changed = new Set<string>()
+  for (const record of found) {
+    const id = hex(coinFromJson(record.coin).coinId())
+    const row = targets.get(id)
+    if (!row) continue
+    if (!row.data || row.error || number(record.spent_block_index) > 0) changed.add(row.id)
+    targets.delete(id)
+  }
+  // Recheck previously confirmed coins that disappeared, e.g. after a reorg.
+  for (const row of targets.values()) if (row.data) changed.add(row.id)
+  return [...changed]
+}
+
 export function coinset(network: Network, signal?: AbortSignal): Chain {
   const post = (path: string, params: object) => coinsetPost<RPCResponse>(network, path, params, signal)
   return {
     async record(id) {
-      const r = (
-        await post('get_coin_records_by_names', { names: ['0x' + hex(id)], include_spent_coins: true })
-      ).coin_records?.[0]
+      const [r] = await records(network, [hex(id)], signal)
       if (!r) throw Error('No confirmed coin yet. Check the ID or refresh after confirmation.')
       const coin = coinFromJson(r.coin)
       if (hex(coin.coinId()) !== hex(id)) throw Error('Coin record does not match the requested ID.')
@@ -180,5 +226,6 @@ export async function follow(
     live = next
   }
   stream.checked = now()
+  stream.liveCoinId = hex(state.coin.coinId())
   return { stream, live }
 }

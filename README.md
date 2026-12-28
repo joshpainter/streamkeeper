@@ -20,7 +20,11 @@ This is an early build. Transaction tests use the Chia SDK simulator and a simul
 2. In Streamkeeper, choose the same network. Paste IDs or links one per line, or import the previous dashboard's savedStreams JSON array. Links from streaming.fireacademy.io and streaming.kuhi.to are parsed locally. A backup can also be merged into an existing list.
 3. Open any row to name it, see the schedule and payments, or copy the stream ID. Use **Backups** to download or copy the IDs and labels. Store that plain-text file privately. Removing an entry from the watchlist leaves its on-chain stream alone.
 
-A stream ID identifies the original streaming coin. Streamkeeper follows its confirmed spends through partial claims until it finds the live coin, a final payout, or a clawback. It checks puzzle reveals, launch memos and payment outputs with the [Chia Wallet SDK](https://github.com/xch-dev/chia-wallet-sdk). The dashboard estimates accrual from the remaining coin with integer arithmetic and the device clock. Refresh to check for new on-chain claims. A lookup failure keeps the ID available for backup and retry.
+A stream ID identifies the original streaming coin. Streamkeeper follows its confirmed spends through partial claims until it finds the live coin, a final payout, or a clawback. It checks puzzle reveals, launch memos and payment outputs with the [Chia Wallet SDK](https://github.com/xch-dev/chia-wallet-sdk). The dashboard estimates accrual from the remaining coin with integer arithmetic and the device clock. A lookup failure keeps the ID available for backup and retry.
+
+**Active** opens first. New imports and lookup errors stay visible there while their status is unknown. Choose **All** at the far right to include scheduled, fully accrued and closed streams.
+
+While visible, Streamkeeper checks for confirmed claims and stops about once a minute, including changes made elsewhere. It checks again when you return. After you submit a creation, claim or stop, the app checks the pending stream every 15 seconds for up to ten minutes in that session, then resumes the regular schedule. You can also refresh manually. These checks never sign or resubmit a transaction.
 
 ## Send or receive
 
@@ -49,9 +53,11 @@ Sage may ask for permission to open external links when you select either GitHub
 
 ## Wallet CATs in New stream
 
-In a Sage signing wallet, enable **Show wallet CATs** above the asset selector. Approve **Read transactions** and **Read wallet asset balance** in Sage. Streamkeeper lists visible, spendable standard CATs by name, ticker and shortened asset ID. Selecting a CAT shows its full ID and spendable balance. Check the ID again in review, especially if two tokens share a name. Choose **CAT · Enter asset ID** for manual entry at any time.
+In a Sage signing wallet, **Show wallet CATs** starts checked if Sage has already granted both **Read transactions** and **Read wallet asset balance**. If either permission is missing, the picker stays off until you turn it on and approve access. Unchecking the option keeps it off for that wallet and network.
 
-The [Sage 0.14 app API](https://github.com/xch-dev/sage/blob/main/docs/generated/user-bridge-methods.md) requires a known asset ID to check a CAT balance. While this option is on, opening New stream scans the selected wallet’s full transaction history locally, then checks each eligible CAT’s current spendable balance. Very large wallets can take longer. Hidden, sensitive, revocable and zero-spendable assets are omitted. The picker can miss assets absent from transaction history. Streamkeeper saves only the preference per wallet and network. It discards the list on close, opt-out or permission revocation. This is a separate opt-in from **Use Sage token names**.
+Streamkeeper lists visible, spendable standard CATs by name, ticker and shortened asset ID. Selecting a CAT shows its full ID and spendable balance. Check the ID again in review, especially if two tokens share a name. Choose **CAT · Enter asset ID** for manual entry at any time.
+
+The [Sage 0.14 app API](https://github.com/xch-dev/sage/blob/main/docs/generated/user-bridge-methods.md) requires a known asset ID to check a CAT balance. While this option is on, opening New stream scans the selected wallet’s full transaction history locally, then checks each eligible CAT’s current spendable balance. Very large wallets can take longer. Hidden, sensitive, revocable and zero-spendable assets are omitted. The picker can miss assets absent from transaction history. Streamkeeper saves only the preference per wallet and network. It discards the list on close, opt-out or permission revocation. The **Use Sage token names** setting is independent.
 
 ## Token names
 
@@ -63,7 +69,7 @@ If there is no matching transaction or permission, the app uses the bundled dire
 
 ## Data and limitations
 
-IDs and labels are kept in local webview storage by network and wallet fingerprint. Only the selected network's Coinset API receives coin IDs and block heights for lookups. Coinset is trusted for chain inclusion, ordering, and freshness. Streamkeeper runs no account server, requests no secret key and has no analytics. Back up IDs before clearing storage, changing installations or switching devices.
+IDs and labels are kept in local webview storage by network and wallet fingerprint. Only the selected network's Coinset API receives coin IDs and block heights for lookups. Automatic checks group up to 50 coin IDs per request, so Coinset can see which IDs are checked together. Coinset is trusted for chain inclusion, ordering, and freshness. Streamkeeper runs no account server, requests no secret key and has no analytics. Back up IDs before clearing storage, changing installations or switching devices.
 
 The watchlist is ID-based. Streamkeeper does not discover streams by scanning the wallet. Sage checks the recipient and clawback addresses locally. An irrevocable outgoing stream can appear under Watching. The app supports standard BLS wallet coins and non-revocable CATs. The list holds 500 IDs and follows up to 512 spends per ID. Funding considers up to 5,000 coins per asset and 100 total inputs. A zero fee may be insufficient for confirmation.
 
