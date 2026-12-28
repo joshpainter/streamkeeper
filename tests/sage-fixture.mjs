@@ -39,6 +39,22 @@ function sample(cat) {
     amount: 10n,
     fee: 0n,
   })
+  // Snapshot the simulator CAT before its launch to exercise the New stream picker.
+  if (token) {
+    const proof = token.lineageProof
+    fixture.catInput = {
+      coin: coinJSON(token.coin),
+      coinName: hex(token.coin.coinId()),
+      puzzle: hex(spends[0].puzzleReveal),
+      confirmedBlockIndex: 10,
+      locked: false,
+      lineageProof: {
+        parentName: hex(proof.parentParentCoinInfo),
+        amount: String(proof.parentAmount),
+        innerPuzzleHash: hex(proof.parentInnerPuzzleHash),
+      },
+    }
+  }
   sim.spendCoins(spends, [sender.sk])
   const eve = sim.coinState(parseId(id).hash).coin
   const spend = sim.coinSpend(eve.parentCoinInfo)
@@ -54,4 +70,6 @@ function sample(cat) {
     },
   }
 }
-process.stdout.write(JSON.stringify({ ...fixture, stream: sample(false), cat: sample(true) }))
+const stream = sample(false)
+const cat = sample(true)
+process.stdout.write(JSON.stringify({ ...fixture, stream, cat }))

@@ -24,7 +24,7 @@ A stream ID identifies the original streaming coin. Streamkeeper follows its con
 
 ## Send or receive
 
-- **New stream** accepts a recipient address for the selected network, an amount, a start and end time, and a fee in base-currency mojos. Use a 64-digit hex asset ID for a standard CAT. XCH has 12 decimal places, CATs have 3. The full amount locks on confirmation. A future start delays accrual.
+- **New stream** accepts a recipient address for the selected network, an amount, a start and end time, and a fee in base-currency mojos. Choose an asset from the wallet picker or supply a 64-digit hex asset ID for a standard CAT. **Start now** uses the time the review is prepared. Choose an end time at least one minute from now and after any scheduled start. XCH has 12 decimal places, CATs have 3. The full amount locks on confirmation. A future start delays accrual.
 - **Allow clawback** uses the first funding coin's wallet address. If disabled, the sender cannot stop the stream. Review the exact addresses and terms, then approve signing in Sage. The ID is saved locally before broadcast. Share it with the recipient. Check Sage for confirmation before retrying an uncertain submission.
 - **Claim payment** requests the amount earned through the latest transaction block, capped at the scheduled end and the device time. A claim needs a spendable base coin to authorize the recipient, even with a zero fee. Each claim requires a separate Sage approval. There is no unattended signing.
 - **Stop stream** sends the earned portion to the recipient and returns the rest to the clawback address. The cutoff allows ten minutes for confirmation, or uses the scheduled start if later. Review the exact split before approval.
@@ -47,11 +47,17 @@ Choose **Report a bug** in the header or next to an error. The [GitHub issue edi
 
 Sage may ask for permission to open external links when you select either GitHub action. If the link cannot open, you can copy it into your browser.
 
+## Wallet CATs in New stream
+
+In a Sage signing wallet, enable **Show wallet CATs** above the asset selector. Approve **Read transactions** and **Read wallet asset balance** in Sage. Streamkeeper lists visible, spendable standard CATs by name, ticker and shortened asset ID. Selecting a CAT shows its full ID and spendable balance. Check the ID again in review, especially if two tokens share a name. Choose **CAT · Enter asset ID** for manual entry at any time.
+
+The [Sage 0.14 app API](https://github.com/xch-dev/sage/blob/main/docs/generated/user-bridge-methods.md) requires a known asset ID to check a CAT balance. While this option is on, opening New stream scans the selected wallet’s full transaction history locally, then checks each eligible CAT’s current spendable balance. Very large wallets can take longer. Hidden, sensitive, revocable and zero-spendable assets are omitted. The picker can miss assets absent from transaction history. Streamkeeper saves only the preference per wallet and network. It discards the list on close, opt-out or permission revocation. This is a separate opt-in from **Use Sage token names**.
+
 ## Token names
 
 Streamkeeper shows a CAT's name and ticker alongside its asset ID. The default is a [Dexie mainnet directory](https://api.dexie.space/v1/assets?page_size=100&page=1&type=cat) included with the app. New listings appear when you install a release with a refreshed directory. Existing streams pick up the new labels automatically. No wallet or stream information is sent to Dexie. Maintainers can update the snapshot with `node scripts/sync-tokens.mjs` before a release.
 
-To use your own names, open a CAT in Sage and choose **More options → Edit**. In Streamkeeper, select the wallet icon, turn on **Use Sage token names** and approve **Read transactions**. This preference starts off for each wallet and network. Sage grants access to the wallet's entire transaction history. Streamkeeper requests one transaction filtered by the full asset ID for each distinct CAT in your streams or creation form. It uses only the matching token's name and ticker and keeps those labels in memory. Refresh streams or reopen the app after changing a name. Turning the setting off stops lookups and clears those names. To revoke access, remove the permission in Sage.
+To use your own names, open a CAT in Sage and choose **More options → Edit**. In Streamkeeper, select the wallet icon, turn on **Use Sage token names** and approve **Read transactions**. This preference starts off for each wallet and network. Sage grants access to the wallet's entire transaction history. For this setting, Streamkeeper requests one transaction filtered by the full asset ID for each distinct CAT in your streams or entered manually in the creation form. It uses only the matching token's name and ticker and keeps those labels in memory. Refresh streams or reopen the app after changing a name. Turning the setting off stops lookups and clears those names. To revoke access, remove the permission in Sage.
 
 If there is no matching transaction or permission, the app uses the bundled directory. CATs without a known name, including Testnet11 tokens without a Sage label, appear as **Unlisted CAT**. Names and tickers are display hints. Check the full asset ID before signing.
 
@@ -59,7 +65,7 @@ If there is no matching transaction or permission, the app uses the bundled dire
 
 IDs and labels are kept in local webview storage by network and wallet fingerprint. Only the selected network's Coinset API receives coin IDs and block heights for lookups. Coinset is trusted for chain inclusion, ordering, and freshness. Streamkeeper runs no account server, requests no secret key and has no analytics. Back up IDs before clearing storage, changing installations or switching devices.
 
-The watchlist is ID-based. There is no wallet-wide search. Sage checks the recipient and clawback addresses locally. An irrevocable outgoing stream can appear under Watching. The app supports standard BLS wallet coins and non-revocable CATs. The list holds 500 IDs and follows up to 512 spends per ID. Funding considers up to 5,000 coins per asset and 100 total inputs. A zero fee may be insufficient for confirmation.
+The watchlist is ID-based. Streamkeeper does not discover streams by scanning the wallet. Sage checks the recipient and clawback addresses locally. An irrevocable outgoing stream can appear under Watching. The app supports standard BLS wallet coins and non-revocable CATs. The list holds 500 IDs and follows up to 512 spends per ID. Funding considers up to 5,000 coins per asset and 100 total inputs. A zero fee may be insufficient for confirmation.
 
 ## Development
 

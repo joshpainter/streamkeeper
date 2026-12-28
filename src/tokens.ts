@@ -1,4 +1,4 @@
-import type { SageClient } from 'sage-app-sdk'
+import type { Asset, SageClient } from 'sage-app-sdk'
 import mainnet from './tokens.mainnet.json' with { type: 'json' }
 import { currency, scale, short, units, type Network, type Row, type Stream } from './model'
 
@@ -28,6 +28,14 @@ const clean = (value: string | null, size: number) =>
     .trim()
     .slice(0, size)
 
+export function walletTokenInfo(asset: Asset, network: Network, id: string) {
+  const name = clean(asset.name, 80)
+  const ticker = clean(asset.ticker, 24)
+  const fallback = directoryToken(id, network)
+  if (!name && !ticker) return fallback
+  return info(name || fallback?.name || ticker!, ticker || fallback?.ticker || 'CAT')
+}
+
 // The search can also match unrelated records by text. Only accept the exact CAT.
 export async function sageToken(client: SageClient, network: Network, input: string) {
   const id = assetKey(input)
@@ -42,11 +50,8 @@ export async function sageToken(client: SageClient, network: Network, input: str
   if (!result) return
   for (const { asset } of [...result.created, ...result.spent]) {
     if (asset.kind !== 'token' || assetKey(asset.asset_id ?? '') !== id) continue
-    const name = clean(asset.name, 80)
-    const ticker = clean(asset.ticker, 24)
-    if (!name && !ticker) continue
-    const fallback = directoryToken(id, network)
-    return info(name || fallback?.name || ticker!, ticker || fallback?.ticker || 'CAT')
+    const label = walletTokenInfo(asset, network, id)
+    if (label) return label
   }
 }
 

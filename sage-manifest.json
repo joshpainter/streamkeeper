@@ -2,7 +2,7 @@
   "manifestVersion": 0,
   "sageVersion": { "min": "0.14.0" },
   "name": "Streamkeeper",
-  "version": "0.1.3",
+  "version": "0.1.4",
   "icon": "icon.svg",
   "entry": "index.html",
   "permissions": {
@@ -23,7 +23,7 @@
       ],
       "optional": [
         "environment.open_external_url",
-        "wallet.get_transactions", "wallet.get_asset_coins", "wallet.get_derivations", "wallet.sign_coin_spends", "wallet.send_transaction"
+        "wallet.get_transactions", "wallet.get_asset_balance", "wallet.get_asset_coins", "wallet.get_derivations", "wallet.sign_coin_spends", "wallet.send_transaction"
       ]
     }
   },

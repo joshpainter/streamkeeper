@@ -17,6 +17,7 @@ export type ReportArea =
   | 'Stop stream'
   | 'Network fee'
   | 'Sage token names'
+  | 'Wallet CATs'
 
 // Wallet and RPC errors can contain private input. Only send known diagnostics.
 function diagnostic(error: string) {
@@ -34,6 +35,8 @@ function diagnostic(error: string) {
   if (error.startsWith('Could not reach Coinset')) return 'Coinset unreachable'
   if (error.startsWith('Complete the required fields')) return 'Required fields'
   if (error.startsWith('Enter the network fee')) return 'Invalid fee'
+  if (error.startsWith('Choose a future date')) return 'Scheduled start'
+  if (/^(Choose an end time|Enter a valid end date)/.test(error)) return 'End time'
   if (error.startsWith('No payment has accrued')) return 'No accrued payment'
   if (error.startsWith('No confirmed coin')) return 'Unconfirmed coin'
   if (error.startsWith('Stream changed')) return 'Stream changed'

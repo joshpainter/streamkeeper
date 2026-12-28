@@ -5,6 +5,19 @@ export const networkName = (n: Network) => (n === 'mainnet' ? 'Mainnet' : 'Testn
 export const currency = (n: Network) => (n === 'mainnet' ? 'XCH' : 'TXCH')
 export const addressPrefix = (n: Network) => currency(n).toLowerCase()
 export const now = () => Math.floor(Date.now() / 1000)
+
+// Resolve Start now with one clock reading when preparing the review, after the SDK loads.
+export function launchTimes(scheduledStart: string | undefined, end: string, at = now()) {
+  const start = scheduledStart === undefined ? at : Date.parse(scheduledStart) / 1000
+  const finish = Date.parse(end) / 1000
+  if (!Number.isSafeInteger(start) || (scheduledStart !== undefined && start <= at))
+    throw Error('Choose a future date and time for the scheduled start.')
+  if (!Number.isSafeInteger(finish)) throw Error('Enter a valid end date and time.')
+  if (finish < at + 60) throw Error('Choose an end time at least one minute from now.')
+  if (finish <= start) throw Error('Choose an end time after the scheduled start.')
+  return { start, end: finish }
+}
+
 export const maxAmount = (1n << 64n) - 1n
 export const short = (s: string, n = 10) => (s.length > n + 7 ? s.slice(0, n) + '…' + s.slice(-6) : s)
 export const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('')

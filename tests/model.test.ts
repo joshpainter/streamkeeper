@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  launchTimes,
   parseId,
   readEntries,
   mergeEntries,
@@ -72,4 +73,16 @@ test('vesting floors once per claim and uses the remaining coin, including after
   assert.equal(accrued(stream, 100), 7n)
   assert.equal(status(stream, 0), 'Scheduled')
   assert.equal(status(stream, 10), 'Matured')
+})
+
+test('start now uses the review clock and reports end and scheduled start errors separately', () => {
+  const at = 1_800_000_000
+  const when = (delta: number) => new Date((at + delta) * 1000).toISOString()
+  assert.deepEqual(launchTimes(undefined, when(60), at), { start: at, end: at + 60 })
+  assert.deepEqual(launchTimes(when(300), when(600), at), { start: at + 300, end: at + 600 })
+  for (const invalid of [when(-10), when(59), '']) {
+    assert.throws(() => launchTimes(undefined, invalid, at), /end (date|time)/)
+  }
+  assert.throws(() => launchTimes(when(-5), when(600), at), /future date/)
+  assert.throws(() => launchTimes(when(601), when(600), at), /end time after/)
 })

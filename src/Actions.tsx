@@ -16,6 +16,7 @@ import {
   cleanLabel,
   currency,
   hex,
+  launchTimes,
   networkName,
   now,
   scale,
@@ -24,6 +25,8 @@ import {
   type Row,
 } from './model'
 import { assetKey, type TokenDisplay } from './tokens'
+import { AssetPicker } from './AssetPicker'
+import { useWalletCats } from './useWalletCats'
 import { AssetDetails, date, Detail, ErrorLine, Fact, message, Modal } from './components'
 import type { Session } from './sage'
 import type { Prepared } from './transactions'
@@ -82,8 +85,13 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   const enabled = !!s.client && s.wallet?.kind === 'bls'
   const [label, setLabel] = useState('')
   const [recipient, setRecipient] = useState('')
-  const [cat, setCat] = useState(false)
-  const [asset, setAsset] = useState('')
+  const [choice, setChoice] = useState('base')
+  const [manualId, setManualId] = useState('')
+  const walletCats = useWalletCats(enabled && mode.kind === 'create' ? s : undefined)
+  const picked = walletCats.items.find((item) => item.id === choice)
+  const cat = choice !== 'base'
+  // Retain the exact selected ID as a manual entry if wallet access is revoked.
+  const asset = choice === 'cat' ? manualId : choice
   const [qty, setQty] = useState('')
   const [scheduled, setScheduled] = useState(false)
   const [start, setStart] = useState(() => local(now() + 3600))
@@ -99,15 +107,19 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   const [confirm, setConfirm] = useState(false)
   const precision = data ? scale(data) : cat ? 3 : 12
   const title = mode.kind === 'create' ? 'New stream' : stop ? 'Stop stream' : 'Claim payment'
-  const from = scheduled ? Date.parse(start) / 1000 : now()
+  const previewStart = scheduled ? Date.parse(start) / 1000 : now()
   const to = Date.parse(end) / 1000
   const selectedAsset = data?.assetId ?? (cat ? asset.trim() : undefined)
   const draft = cat ? assetKey(asset) : ''
+  const lookup = picked ? '' : draft
   useEffect(() => {
-    setDraft(draft)
+    setDraft(lookup)
     return () => setDraft('')
-  }, [draft, setDraft])
-  const ticker = selectedAsset !== undefined ? (display.catInfo(selectedAsset)?.ticker ?? 'CAT') : symbol
+  }, [lookup, setDraft])
+  const ticker =
+    selectedAsset !== undefined
+      ? (picked?.label?.ticker ?? display.catInfo(selectedAsset)?.ticker ?? 'CAT')
+      : symbol
 
   async function prepare(event: FormEvent) {
     event.preventDefault()
@@ -118,21 +130,13 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
       const networkFee = suggested ? ('suggested' as const) : amount(fee, 0, true)
       const tx = await import('./transactions')
       if (mode.kind === 'create') {
-        if (
-          !Number.isSafeInteger(from) ||
-          !Number.isSafeInteger(to) ||
-          from < now() - 5 ||
-          to <= from ||
-          to <= now() + 60
-        )
-          throw Error('Choose a future start or Start now. Allow at least a minute before the end.')
+        const times = launchTimes(scheduled ? start : undefined, end)
         if (cat && !draft) throw Error('A CAT asset ID has 64 hexadecimal characters.')
         const plan = {
           network,
           recipient: addressHash(recipient, network),
           assetId: cat ? bytes(asset.trim(), 32) : undefined,
-          start: from,
-          end: to,
+          ...times,
           amount: amount(qty, precision),
           fee: networkFee,
         }
@@ -174,6 +178,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
 
   return (
     <Modal
+      key={result ? 'sent' : built ? 'review' : 'form'}
       title={result ? 'Submitted to Sage' : built ? 'Review transaction' : title}
       close={close}
       locked={!!busy}
@@ -227,7 +232,13 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
               error="Coinset’s estimate was unavailable. This fee uses the Chia SDK minimum rate. Confirmation may take longer."
             />
           )}
-          {selectedAsset && <AssetDetails id={hex(bytes(selectedAsset, 32))} display={display} />}
+          {selectedAsset && (
+            <AssetDetails
+              id={hex(bytes(selectedAsset, 32))}
+              display={display}
+              title={picked?.label?.title}
+            />
+          )}
           <Detail title="Recipient" value={data?.recipient ?? recipient.trim()} />
           {built.clawback || data?.clawback ? (
             <Detail title="Clawback address" value={built.clawback ?? data!.clawback!} />
@@ -269,6 +280,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
       ) : (
         <form
           className="stack"
+          inert={!!busy}
           onSubmit={prepare}
           onChange={() => setError('')}
           onInvalid={(event) => {
@@ -321,43 +333,49 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
                   required
                 />
               </label>
-              <div className="fields money">
-                <label>
-                  Asset
-                  <select
-                    aria-label="Asset"
-                    value={cat ? 'cat' : 'base'}
-                    onChange={(e) => setCat(e.target.value === 'cat')}
-                  >
-                    <option value="base">{symbol}</option>
-                    <option value="cat">CAT</option>
-                  </select>
-                </label>
-                <label>
-                  Total amount
-                  <input
-                    required
-                    inputMode="decimal"
-                    placeholder="0.00"
-                    value={qty}
-                    onChange={(e) => setQty(e.target.value)}
-                  />
-                </label>
-              </div>
-              {cat && (
-                <label>
-                  CAT asset ID
-                  <input
-                    required
-                    autoComplete="off"
-                    value={asset}
-                    onChange={(e) => setAsset(e.target.value)}
-                    placeholder="64-character hex ID"
-                  />
-                  {draft && <small className="token-name">{display.catTitle(asset)}</small>}
-                  <small>Standard CATs use three decimal places.</small>
-                </label>
+              <AssetPicker
+                symbol={symbol}
+                value={picked?.id ?? (cat ? 'cat' : 'base')}
+                onChange={setChoice}
+                wallet={enabled ? walletCats : undefined}
+              />
+              {picked ? (
+                <Detail title="CAT asset ID" value={picked.id} />
+              ) : (
+                cat && (
+                  <label>
+                    CAT asset ID
+                    <input
+                      required
+                      autoComplete="off"
+                      value={asset}
+                      onChange={(e) => {
+                        setChoice('cat')
+                        setManualId(e.target.value)
+                      }}
+                      placeholder="64-character hex ID"
+                    />
+                    {draft && <small className="token-name">{display.catTitle(asset)}</small>}
+                    <small>Standard CATs use three decimal places.</small>
+                  </label>
+                )
               )}
+              <label>
+                Total amount
+                <input
+                  aria-label="Total amount"
+                  required
+                  inputMode="decimal"
+                  placeholder="0.00"
+                  value={qty}
+                  onChange={(e) => setQty(e.target.value)}
+                />
+                {picked && (
+                  <small className="spendable">
+                    Spendable · {units(picked.spendable, 3)} {ticker}
+                  </small>
+                )}
+              </label>
               <div className="fields">
                 <label>
                   Start
@@ -390,7 +408,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
                   />
                 </label>
               )}
-              <FormRate qty={qty} precision={precision} duration={to - from} ticker={ticker} />
+              <FormRate qty={qty} precision={precision} duration={to - previewStart} ticker={ticker} />
               <label className="check">
                 <input
                   type="checkbox"

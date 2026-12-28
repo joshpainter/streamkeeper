@@ -893,8 +893,28 @@ label .muted {
   grid-template-columns: 1fr 1.5fr;
   gap: 14px;
 }
-.fields.money {
-  grid-template-columns: 1fr 1.8fr;
+.asset-picker .buttons {
+  flex-wrap: wrap;
+}
+.asset-picker .check {
+  font-size: 14px;
+  color: var(--sk-tone);
+  align-items: center;
+  gap: 7px;
+}
+.asset-picker select {
+  text-overflow: ellipsis;
+}
+.asset-picker small,
+.asset-picker .error {
+  margin-top: 6px;
+}
+.asset-picker small:empty {
+  display: none;
+}
+.spendable {
+  color: var(--sk-tone);
+  overflow-wrap: anywhere;
 }
 .fields input,
 .fields select {
@@ -1266,7 +1286,7 @@ main > .error {
   .search input {
     width: 128px;
   }
-  .fields:not(.money) {
+  .fields {
     grid-template-columns: 1fr;
   }
   .fact span {

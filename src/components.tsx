@@ -206,10 +206,18 @@ export function Fact({ label, children }: { label: string; children: ReactNode }
   )
 }
 
-export function AssetDetails({ id, display }: { id: string; display: TokenDisplay }) {
+export function AssetDetails({
+  id,
+  display,
+  title,
+}: {
+  id: string
+  display: TokenDisplay
+  title?: string
+}) {
   return (
     <>
-      <Fact label="Token">{display.catTitle(id)}</Fact>
+      <Fact label="Token">{title ?? display.catTitle(id)}</Fact>
       <Detail title="CAT asset ID" value={id} />
     </>
   )

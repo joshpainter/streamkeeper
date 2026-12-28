@@ -121,14 +121,17 @@ async function mockSage(page: Page, network = 'testnet11') {
     ),
   )
   await page.addInitScript(
-    ({ input, network }) => {
+    ({ input, network, catInput, assetId }) => {
       const wallet = { name: 'Test wallet', kind: 'bls', fingerprint: 1234, network_id: network }
-      let changed: (event: { full: string[] }) => void = () => {}
+      const listeners = new Set<(event: { full: string[] }) => void>()
+      const changed = (event: { full: string[] }) => listeners.forEach((listener) => listener(event))
+      const balance = 'wallet.get_asset_balance'
       const permission = 'wallet.get_transactions'
       const external = 'environment.open_external_url'
       const grants = () => [
         ...(sessionStorage.granted ? [permission] : []),
         ...(sessionStorage.links ? [external] : []),
+        ...(sessionStorage.balances ? [balance] : []),
       ]
       const queries: object[] = []
       const noop = () => () => {}
@@ -143,26 +146,23 @@ async function mockSage(page: Page, network = 'testnet11') {
         queries,
         revoke: () => {
           sessionStorage.removeItem('granted')
+          sessionStorage.removeItem('balances')
           changed({ full: [] })
         },
         __SAGE__: {
           app: {
             getCapabilities: async () => grants(),
             onGrantedCapabilitiesChange: (fn: typeof changed) => {
-              changed = fn
-              return () => {}
+              listeners.add(fn)
+              return () => listeners.delete(fn)
             },
             requestPermissionGrants: async ({ capabilities }: { capabilities: string[] }) => {
-              if (capabilities.includes(external)) {
+              if (capabilities.some((c) => [external, permission, balance].includes(c))) {
                 calls.push(...capabilities)
                 if (sessionStorage.decline) return { granted: false }
-                sessionStorage.links = 'yes'
-                changed({ full: grants() })
-              }
-              if (capabilities.includes(permission)) {
-                calls.push(...capabilities)
-                if (sessionStorage.decline) return { granted: false }
-                sessionStorage.granted = 'yes'
+                if (capabilities.includes(external)) sessionStorage.links = 'yes'
+                if (capabilities.includes(permission)) sessionStorage.granted = 'yes'
+                if (capabilities.includes(balance)) sessionStorage.balances = 'yes'
                 changed({ full: grants() })
               }
               return { granted: true }
@@ -191,9 +191,32 @@ async function mockSage(page: Page, network = 'testnet11') {
               return { wallet }
             },
             checkAddress: async () => ({ valid: true }),
-            getTransactions: async (query: { find_value: string }) => {
+            getTransactions: async (query: { find_value: string | null }) => {
               queries.push(query)
               if (!sessionStorage.granted) throw Error('Permission denied')
+              if (query.find_value === null) {
+                const asset = {
+                  kind: 'token',
+                  asset_id: assetId,
+                  name: sessionStorage.walletName || 'Garden rewards',
+                  ticker: 'LEAF',
+                  is_visible: true,
+                  precision: 3,
+                  revocation_address: null,
+                }
+                return {
+                  total: 1,
+                  transactions: [
+                    {
+                      created: [
+                        { asset },
+                        { asset: { ...asset, asset_id: 'e'.repeat(64), name: 'Spent token' } },
+                      ],
+                      spent: [{ asset }],
+                    },
+                  ],
+                }
+              }
               const asset = {
                 kind: 'token',
                 asset_id: query.find_value,
@@ -202,7 +225,17 @@ async function mockSage(page: Page, network = 'testnet11') {
               }
               return { transactions: [{ created: [{ asset }], spent: [] }] }
             },
-            getAssetCoins: async () => [input],
+            getAssetBalance: async (query: { assetId: string }) => {
+              if (!sessionStorage.balances) throw Error('Permission denied')
+              queries.push(query)
+              const spendable = query.assetId === assetId && !sessionStorage.locked ? '25000' : '0'
+              return { spendable, confirmed: '25000' }
+            },
+            getAssetCoins: async (query: { type?: string; assetId?: string }) => {
+              if (query.type !== 'cat') return [input]
+              if (query.assetId !== assetId) throw Error('Unexpected CAT ID')
+              return [catInput]
+            },
             signCoinSpends: async () => {
               calls.push('sign')
               if (!approved && !sessionStorage.rejectTime) {
@@ -221,7 +254,7 @@ async function mockSage(page: Page, network = 'testnet11') {
         },
       })
     },
-    { input: fixture.input, network },
+    { input: fixture.input, network, catInput: fixture.catInput, assetId: fixture.cat.assetId },
   )
   return fixture
 }
@@ -254,6 +287,45 @@ test('Sage creation needs review and a signature before submission', async ({ pa
   expect(await calls()).toEqual(['sign', 'sign', 'send'])
   await page.getByText('Done', { exact: true }).click()
   await expect(page.locator('.stream-row')).toHaveCount(1)
+})
+
+test('Start now works after a slow first review and flags a past end time separately', async ({
+  page,
+}) => {
+  const { recipient } = await mockSage(page)
+  const start = 1_800_000_000
+  await page.clock.setFixedTime(new Date(start * 1000))
+  let delayed = false
+  await page.route('**/transactions-*.js', async (route) => {
+    delayed = true
+    await page.clock.setFixedTime(new Date((start + 25) * 1000))
+    await route.continue()
+  })
+  await page.route('https://*.coinset.org/**', (route) => route.fulfill({ status: 503 }))
+  await page.goto('/')
+  await page.getByText('New stream').click()
+  await page.getByRole('textbox', { name: 'Recipient' }).fill(recipient)
+  await page.getByRole('textbox', { name: 'Total amount' }).fill('1')
+  await expect(page.getByRole('combobox', { name: 'Start', exact: true })).toHaveValue('now')
+  await page.getByText('Review in Testnet11').click()
+  await expect(page.getByRole('heading', { name: 'Review transaction' })).toBeVisible()
+  expect(delayed).toBe(true)
+  const expected = await page.evaluate(() =>
+    new Date(Date.now()).toLocaleString('en-US', {
+      month: 'short',
+      day: 'numeric',
+      year: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      second: '2-digit',
+      timeZoneName: 'short',
+    }),
+  )
+  await expect(page.locator('.fact').filter({ hasText: 'Starts' })).toContainText(expected)
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await page.getByLabel('End Local time').fill('2025-01-01T00:01')
+  await page.getByText('Review in Testnet11').click()
+  await expect(page.getByRole('alert')).toHaveText('Choose an end time at least one minute from now.')
 })
 
 test('Sage theme variables do not mask action or text colors in either theme', async ({ page }) => {
@@ -661,4 +733,93 @@ test('footer checks only the public manifest and announces newer releases while 
   await page.clock.fastForward(3_601_000)
   await expect(notice).toHaveCount(0)
   expect(checks).toEqual(['GET', 'GET', 'GET'])
+})
+
+test('wallet CATs need separate consent, keep the full ID, and prepare a CAT review with the selected name', async ({
+  page,
+}) => {
+  const { cat, recipient } = await mockSage(page)
+  await page.setViewportSize({ width: 375, height: 760 })
+  await page.route('https://*.coinset.org/**', (route) => route.fulfill({ status: 503 }))
+  const requests = () => page.evaluate(() => (window as Window & { queries?: object[] }).queries)
+  await page.goto('/')
+  await page.getByText('New stream').click()
+  const toggle = page.getByRole('checkbox', { name: 'Show wallet CATs' })
+  const picker = page.getByRole('combobox', { name: 'Asset', exact: true })
+  await expect(toggle).not.toBeChecked()
+  await expect(picker).toHaveValue('base')
+  expect(await requests()).toEqual([])
+  await page.evaluate(() => {
+    sessionStorage.decline = 'yes'
+  })
+  await toggle.click()
+  await expect(page.getByRole('alert')).toContainText('declined')
+  await expect(toggle).not.toBeChecked()
+  await picker.selectOption('cat')
+  await expect(page.getByPlaceholder('64-character hex ID')).toBeVisible()
+  expect(await requests()).toEqual([])
+  await page.evaluate(() => {
+    delete sessionStorage.decline
+  })
+  await toggle.check()
+  await expect(picker.locator('optgroup option')).toHaveCount(1)
+  await expect(picker.locator('optgroup option')).toContainText('Garden rewards (LEAF)')
+  expect(await requests()).toEqual([
+    { find_value: null, offset: 0, ascending: false, limit: 50 },
+    { type: 'cat', assetId: cat.assetId },
+    { type: 'cat', assetId: 'e'.repeat(64) },
+  ])
+  await picker.selectOption(cat.assetId)
+  await expect(page.locator('.spendable')).toContainText('25 LEAF')
+  await expect(page.getByRole('dialog')).toContainText(cat.assetId)
+  await page.getByRole('textbox', { name: 'Recipient' }).fill(recipient)
+  await page.getByRole('textbox', { name: 'Total amount' }).fill('1.234')
+  await expect(page.locator('.rate')).toContainText('LEAF')
+  await page.getByText('Review in Testnet11').click()
+  const review = page.getByRole('dialog', { name: 'Review transaction' })
+  await expect(review).toContainText('1.234 LEAF')
+  await expect(review).toHaveJSProperty('scrollTop', 0)
+  await expect(review.getByRole('heading', { name: 'Review transaction' })).toBeInViewport()
+  await expect(review).toContainText('Garden rewards (LEAF)')
+  await expect(review).toContainText(cat.assetId)
+  await expect(review.getByText('Sign and submit in Sage')).toBeDisabled()
+  const saved = await page.evaluate(() => JSON.stringify(localStorage))
+  expect(saved).not.toContain(cat.assetId)
+  expect(saved).not.toContain('Garden rewards')
+  await page.getByRole('button', { name: 'Edit', exact: true }).click()
+  await expect(picker).toHaveValue(cat.assetId)
+  await page.keyboard.press('Escape')
+  await page.evaluate(() => {
+    sessionStorage.walletName = 'New name'
+  })
+  await page.getByText('New stream').click()
+  await expect(toggle).toBeChecked()
+  await expect(picker.locator('optgroup option')).toContainText('New name')
+  await picker.selectOption(cat.assetId)
+  await page.evaluate(() => (window as Window & { revoke?: () => void }).revoke?.())
+  await expect(toggle).not.toBeChecked()
+  await expect(picker).toHaveValue('cat')
+  await expect(page.getByPlaceholder('64-character hex ID')).toHaveValue(cat.assetId)
+  await expect(page.getByRole('dialog')).not.toContainText('New name')
+})
+
+test('wallet CATs allow a manual ID if every balance is locked and remember when disabled', async ({
+  page,
+}) => {
+  await mockSage(page)
+  await page.goto('/')
+  await page.evaluate(() => {
+    sessionStorage.locked = 'yes'
+  })
+  await page.getByText('New stream').click()
+  const toggle = page.getByRole('checkbox', { name: 'Show wallet CATs' })
+  await toggle.check()
+  await expect(page.getByText(/No spendable standard CATs/)).toBeVisible()
+  await page.getByRole('combobox', { name: 'Asset', exact: true }).selectOption('cat')
+  await page.getByPlaceholder('64-character hex ID').fill(sbx)
+  await toggle.uncheck()
+  await page.reload()
+  await page.getByText('New stream').click()
+  await expect(toggle).not.toBeChecked()
+  expect(await page.evaluate(() => (window as Window & { queries?: object[] }).queries)).toEqual([])
 })
