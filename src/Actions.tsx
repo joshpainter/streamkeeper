@@ -1,0 +1,382 @@
+import { useState, type FormEvent } from 'react'
+import {
+  ArrowRight,
+  CalendarClock,
+  CheckCircle2,
+  ChevronLeft,
+  ShieldCheck,
+  WalletMinimal,
+} from 'lucide-react'
+import {
+  addressHash,
+  addressPrefix,
+  amount,
+  bytes,
+  cleanLabel,
+  currency,
+  hex,
+  networkName,
+  now,
+  scale,
+  units,
+  type Entry,
+  type Row,
+} from './model'
+import { balance, date, Detail, ErrorLine, Fact, message, Modal, name } from './components'
+import type { Session } from './sage'
+import type { Prepared } from './transactions'
+
+export type ActionMode = { kind: 'create' } | { kind: 'claim' | 'stop'; row: Row }
+function local(seconds: number) {
+  const dt = new Date(seconds * 1000)
+  return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
+}
+function FormRate({
+  qty,
+  precision,
+  duration,
+  ticker,
+}: {
+  qty: string
+  precision: number
+  duration: number
+  ticker: string
+}) {
+  if (!qty || !(duration > 0)) return null
+  try {
+    const total = amount(qty, precision)
+    const interval = duration >= 86400 ? 86400 : duration >= 3600 ? 3600 : 60
+    const rate = (total * BigInt(interval)) / BigInt(duration)
+    const time = interval === 86400 ? 'day' : interval === 3600 ? 'hour' : 'minute'
+    return (
+      <div className="rate">
+        <CalendarClock />
+        <span>Average rate</span>
+        <strong>
+          {rate === 0n ? '<1 mojo' : units(rate, precision, 8) + ' ' + ticker} / {time}
+        </strong>
+      </div>
+    )
+  } catch {
+    return null
+  }
+}
+
+interface Props {
+  mode: ActionMode
+  session: Session
+  close: () => void
+  save: (e: Entry) => void
+  refresh: (id: string) => void
+}
+export function Actions({ mode, session: s, close, save, refresh }: Props) {
+  const { network } = s
+  const symbol = currency(network)
+  const row = mode.kind === 'create' ? undefined : mode.row
+  const data = row?.data
+  const stop = mode.kind === 'stop'
+  const [label, setLabel] = useState('')
+  const [recipient, setRecipient] = useState('')
+  const [cat, setCat] = useState(false)
+  const [asset, setAsset] = useState('')
+  const [qty, setQty] = useState('')
+  const [scheduled, setScheduled] = useState(false)
+  const [start, setStart] = useState(() => local(now() + 3600))
+  const [end, setEnd] = useState(() => local(now() + 30 * 86400))
+  const [cancelable, setCancelable] = useState(true)
+  const [fee, setFee] = useState('0')
+  const [built, setBuilt] = useState<Prepared>()
+  const [busy, setBusy] = useState('')
+  const [result, setResult] = useState(false)
+  const [error, setError] = useState('')
+  const [attempted, setAttempted] = useState(false)
+  const [confirm, setConfirm] = useState(false)
+  const precision = data ? scale(data) : cat ? 3 : 12
+  const ticker = (data ? data.assetId : cat) ? 'CAT' : symbol
+  const title = mode.kind === 'create' ? 'New stream' : stop ? 'Stop stream' : 'Claim payment'
+  const from = scheduled ? Date.parse(start) / 1000 : now()
+  const to = Date.parse(end) / 1000
+  const enabled = !!s.client && s.wallet?.kind === 'bls'
+  const selectedAsset = data?.assetId ?? (cat ? asset.trim() : undefined)
+
+  async function prepare(event: FormEvent) {
+    event.preventDefault()
+    if (!enabled || busy) return
+    setError('')
+    setBusy('Preparing review…')
+    try {
+      const networkFee = amount(fee, 0, true)
+      const tx = await import('./transactions')
+      if (mode.kind === 'create') {
+        if (
+          !Number.isSafeInteger(from) ||
+          !Number.isSafeInteger(to) ||
+          from < now() - 5 ||
+          to <= from ||
+          to <= now() + 60
+        )
+          throw Error('Choose a future start or Start now. Allow at least a minute before the end.')
+        if (cat && !/^(0x)?[\da-fA-F]{64}$/.test(asset.trim()))
+          throw Error('A CAT asset ID has 64 hexadecimal characters.')
+        const plan = {
+          network,
+          recipient: addressHash(recipient, network),
+          assetId: cat ? bytes(asset.trim(), 32) : undefined,
+          start: from,
+          end: to,
+          amount: amount(qty, precision),
+          fee: networkFee,
+        }
+        setBuilt(await tx.prepareLaunch(s, plan, cancelable))
+      } else {
+        setBuilt(await tx.preparePayment(s, mode.row.id, mode.row.data!, stop, networkFee))
+      }
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  async function send() {
+    if (!built || busy || attempted || !confirm) return
+    setError('')
+    setBusy('Waiting for Sage…')
+    try {
+      const tx = await import('./transactions')
+      await tx.submit(s, built, () => {
+        if (built.kind === 'create') save({ id: built.id, label: cleanLabel(label) })
+        setAttempted(true)
+      })
+      setResult(true)
+      refresh(built.id)
+    } catch (e) {
+      setError(message(e))
+    } finally {
+      setBusy('')
+    }
+  }
+
+  return (
+    <Modal
+      title={result ? 'Submitted to Sage' : built ? 'Review transaction' : title}
+      close={close}
+      locked={!!busy}
+    >
+      {built && result ? (
+        <div className="stack">
+          <div className="note">
+            <CheckCircle2 />
+            Waiting for network confirmation. Refresh your streams to check the result.
+          </div>
+          <Detail title="Stream ID" value={built.id} />
+          <button className="primary" onClick={close}>
+            Done
+          </button>
+        </div>
+      ) : built ? (
+        <div className="stack">
+          <div className="box">
+            <Fact label="Action">{title}</Fact>
+            <Fact label="Network">{networkName(network)}</Fact>
+            <Fact label={row ? 'To recipient' : 'Total locked'}>
+              {units(built.payout, precision)} {ticker}
+            </Fact>
+            {stop && (
+              <Fact label="Returned to sender">
+                {units(built.returned, precision)} {ticker}
+              </Fact>
+            )}
+            <Fact label={row ? 'Paid through' : 'Starts'}>{date(built.time, true)}</Fact>
+            {!row && <Fact label="Ends">{date(to, true)}</Fact>}
+            <Fact label="Network fee">
+              {units(built.fee, 12)} {symbol} ({String(built.fee)} mojos)
+            </Fact>
+          </div>
+          {selectedAsset && <Detail title="CAT asset ID" value={hex(bytes(selectedAsset, 32))} />}
+          <Detail title="Recipient" value={data?.recipient ?? recipient.trim()} />
+          {built.clawback || data?.clawback ? (
+            <Detail title="Clawback address" value={built.clawback ?? data!.clawback!} />
+          ) : (
+            !row && (
+              <p className="note warning">Clawback is off. You cannot recover the locked funds early.</p>
+            )
+          )}
+          <Detail title="Stream ID" value={built.id} />
+          <label className="check">
+            <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />I
+            checked these terms and want to submit this {networkName(network)} transaction.
+          </label>
+          <ErrorLine error={error} />
+          {attempted && !busy && (
+            <p className="note warning">
+              Check Sage for the transaction before trying again. The stream ID is saved.
+            </p>
+          )}
+          <div className="buttons">
+            <button
+              className="outline"
+              disabled={!!busy || attempted}
+              onClick={() => {
+                setBuilt(undefined)
+                setError('')
+                setConfirm(false)
+              }}
+            >
+              <ChevronLeft />
+              Edit
+            </button>
+            <button className="primary grow" onClick={send} disabled={!confirm || !!busy || attempted}>
+              <ShieldCheck />
+              {busy || 'Sign and submit in Sage'}
+            </button>
+          </div>
+        </div>
+      ) : (
+        <form className="stack" onSubmit={prepare}>
+          {row && data ? (
+            <>
+              <h3>{name(row)}</h3>
+              <Detail title="Recipient" value={data.recipient} />
+              {stop && data.clawback && <Detail title="Clawback address" value={data.clawback} />}
+              <Fact label="Remaining">{balance(data, data.remaining, network)}</Fact>
+              <p className="note">
+                {stop
+                  ? 'The recipient gets the amount earned through the cutoff. The rest returns to the clawback address. We allow ten minutes for confirmation, or use the start time if later.'
+                  : 'Claim all currently accrued funds. The remainder continues streaming on the original schedule.'}
+              </p>
+            </>
+          ) : (
+            <>
+              <label>
+                Stream name <span className="muted">Optional · saved locally</span>
+                <input
+                  maxLength={64}
+                  placeholder="e.g. Development grant"
+                  value={label}
+                  onChange={(e) => setLabel(e.target.value)}
+                />
+              </label>
+              <label>
+                Recipient
+                <input
+                  placeholder={addressPrefix(network) + '1…'}
+                  autoComplete="off"
+                  value={recipient}
+                  onChange={(e) => setRecipient(e.target.value)}
+                  required
+                />
+              </label>
+              <div className="fields money">
+                <label>
+                  Asset
+                  <select
+                    aria-label="Asset"
+                    value={cat ? 'cat' : 'base'}
+                    onChange={(e) => setCat(e.target.value === 'cat')}
+                  >
+                    <option value="base">{symbol}</option>
+                    <option value="cat">CAT</option>
+                  </select>
+                </label>
+                <label>
+                  Total amount
+                  <input
+                    required
+                    inputMode="decimal"
+                    placeholder="0.00"
+                    value={qty}
+                    onChange={(e) => setQty(e.target.value)}
+                  />
+                </label>
+              </div>
+              {cat && (
+                <label>
+                  CAT asset ID
+                  <input
+                    required
+                    autoComplete="off"
+                    value={asset}
+                    onChange={(e) => setAsset(e.target.value)}
+                    placeholder="64-character hex ID"
+                  />
+                  <small>Standard CATs use three decimal places.</small>
+                </label>
+              )}
+              <div className="fields">
+                <label>
+                  Start
+                  <select
+                    value={scheduled ? 'later' : 'now'}
+                    onChange={(e) => setScheduled(e.target.value === 'later')}
+                  >
+                    <option value="now">Start now</option>
+                    <option value="later">Schedule</option>
+                  </select>
+                </label>
+                <label>
+                  End <span className="muted">Local time</span>
+                  <input
+                    required
+                    type="datetime-local"
+                    value={end}
+                    onChange={(e) => setEnd(e.target.value)}
+                  />
+                </label>
+              </div>
+              {scheduled && (
+                <label>
+                  Start date and time
+                  <input
+                    required
+                    type="datetime-local"
+                    value={start}
+                    onChange={(e) => setStart(e.target.value)}
+                  />
+                </label>
+              )}
+              <FormRate qty={qty} precision={precision} duration={to - from} ticker={ticker} />
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={cancelable}
+                  onChange={(e) => setCancelable(e.target.checked)}
+                />
+                <span>
+                  Allow clawback
+                  <small>
+                    {cancelable
+                      ? 'You can stop future payments. The recipient keeps the accrued amount.'
+                      : 'You cannot cancel this stream once it is funded.'}
+                  </small>
+                </span>
+              </label>
+            </>
+          )}
+          <label>
+            Network fee <span className="muted">in {symbol} mojos</span>
+            <input
+              required
+              inputMode="numeric"
+              pattern="[0-9]+"
+              value={fee}
+              onChange={(e) => setFee(e.target.value)}
+            />
+          </label>
+          <ErrorLine error={error} />
+          {enabled ? (
+            <button className="primary" disabled={!!busy}>
+              {busy || 'Review in ' + networkName(network)}
+              <ArrowRight />
+            </button>
+          ) : (
+            <div className="note">
+              <WalletMinimal />
+              Preview only. Open Streamkeeper in a signing wallet in Sage to fund a stream.
+            </div>
+          )}
+        </form>
+      )}
+    </Modal>
+  )
+}

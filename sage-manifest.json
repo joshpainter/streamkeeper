@@ -1,0 +1,30 @@
+{
+  "manifestVersion": 0,
+  "sageVersion": { "min": "0.14.0" },
+  "name": "Streamkeeper",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "entry": "index.html",
+  "permissions": {
+    "network": {
+      "whitelist": { "required": [], "optional": [] },
+      "whitelistByNetwork": {
+        "mainnet": { "required": ["https://api.coinset.org"], "optional": [] },
+        "testnet11": { "required": ["https://testnet11.api.coinset.org"], "optional": [] }
+      }
+    },
+    "capabilities": {
+      "required": [
+        "storage.persistent_webview",
+        "app.get_capabilities", "app.request_permission_grants",
+        "environment.get_network", "environment.theme.css_vars", "environment.theme.listen_changed",
+        "environment.theme.get_current",
+        "wallet.get_wallet", "wallet.check_address", "wallet.listen_selected_wallet_changed"
+      ],
+      "optional": [
+        "wallet.get_asset_coins", "wallet.get_derivations", "wallet.sign_coin_spends", "wallet.send_transaction"
+      ]
+    }
+  },
+  "files": []
+}

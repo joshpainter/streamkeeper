@@ -1,0 +1,589 @@
+import { useState, useEffect } from 'react'
+import {
+  ArrowDownLeft,
+  ArrowUpRight,
+  ArrowLeftRight,
+  ChevronRight,
+  Eye,
+  LoaderCircle,
+  RefreshCw,
+  Search,
+  TriangleAlert,
+  History,
+  Plus,
+  ArrowDownToLine,
+  Play,
+  ChevronDown,
+  Wallet,
+  HardDriveDownload,
+  Waves,
+  Activity,
+  ArrowLeft,
+} from 'lucide-react'
+import {
+  accrued,
+  canStop,
+  hasRecipient,
+  networkName,
+  paid,
+  short,
+  scale,
+  status,
+  units,
+  type Entry,
+  type Network,
+  type Row,
+  type Stream,
+  now,
+} from './model'
+import { ErrorLine, Modal, name, date, token, balance } from './components'
+import { Backups, Details, ImportBox } from './Library'
+import { Actions, type ActionMode } from './Actions'
+import { Landscape } from './Landscape'
+import { examples } from './samples'
+import { useLibrary } from './useLibrary'
+import type { Session } from './sage'
+
+const roles = {
+  incoming: ['Incoming', ArrowDownLeft],
+  outgoing: ['Outgoing', ArrowUpRight],
+  both: ['Self', ArrowLeftRight],
+  watching: ['Watching', Eye],
+} as const
+
+function Direction({ stream }: { stream?: Stream }) {
+  const [label, Icon] = roles[stream?.role ?? 'watching']
+  return (
+    <div title={label} className={'direction ' + (stream?.role ?? 'watching')}>
+      <Icon aria-label={label} />
+    </div>
+  )
+}
+
+function Hero({
+  rows,
+  network,
+  time,
+  start,
+  openImport,
+  tryDemo,
+}: {
+  rows: Row[]
+  network: Network
+  time: number
+  start: () => void
+  openImport: () => void
+  tryDemo: () => void
+}) {
+  const [chosen, choose] = useState('')
+  const loaded = rows.flatMap((r) => (r.data && !r.error ? [r.data] : []))
+  const own = loaded.filter((s) => hasRecipient(s.role))
+  const totals = own.length ? own : loaded
+  const assets = [...new Set(totals.map((s) => s.assetId || 'base'))]
+  const asset = assets.includes(chosen) ? chosen : assets[0]
+  const included = totals.filter((s) => (s.assetId || 'base') === asset)
+  const first = included[0]
+  const count = included.length
+  const sum = included.reduce((n, s) => n + accrued(s, time), 0n)
+  return (
+    <section className="hero">
+      <Landscape />
+      <div className="hero-content">
+        {first ? (
+          <>
+            <div className="hero-top">
+              {own.length ? 'Available to claim' : 'Accrued for recipients'}
+              {assets.length > 1 && (
+                <div className="select-wrap">
+                  <select
+                    aria-label="Summary asset"
+                    value={asset}
+                    onChange={(e) => choose(e.target.value)}
+                  >
+                    {assets.map((a) => (
+                      <option key={a} value={a}>
+                        {a === 'base' ? (network === 'mainnet' ? 'XCH' : 'TXCH') : 'CAT ' + short(a, 5)}
+                      </option>
+                    ))}
+                  </select>
+                  <ChevronDown />
+                </div>
+              )}
+            </div>
+            <h1 className="total">
+              {units(sum, scale(first))} <span>{token(first, network)}</span>
+            </h1>
+            <p>
+              {count} {own.length ? 'incoming' : 'tracked'} stream{count === 1 ? '' : 's'}{' '}
+              {first.assetId ? '· ' + short(first.assetId, 7) : ''} · Live estimate
+            </p>
+          </>
+        ) : (
+          <>
+            <h1>Payment streams</h1>
+            <p>Send and track XCH and CAT payments over time.</p>
+          </>
+        )}
+        <div className="buttons">
+          <button className="bright" onClick={start}>
+            <Plus />
+            New stream
+          </button>
+          {rows.length ? (
+            <button className="glass" onClick={openImport}>
+              <ArrowDownToLine />
+              Import
+            </button>
+          ) : (
+            <button className="glass" onClick={tryDemo}>
+              <Play />
+              Try demo
+            </button>
+          )}
+        </div>
+      </div>
+    </section>
+  )
+}
+function StreamRow({ r, n, time, open }: { r: Row; n: Network; time: number; open: () => void }) {
+  const s = r.data
+  const progress = s ? Number(((paid(s) + accrued(s, time)) * 10000n) / s.total) / 100 : 0
+  const state = s && status(s, time)
+  return (
+    <button className="stream-row" onClick={open}>
+      <span className="identity">
+        <Direction stream={s} />
+        <span>
+          <strong>{name(r)}</strong>
+          <small>
+            {s ? roles[s.role][0] : r.error ? 'Not synced' : 'Loading'}
+            {s?.assetId ? ' · ' + short(s.assetId, 5) : r.label ? ' · ' + short(r.id, 8) : ''}
+          </small>
+        </span>
+      </span>
+      {s ? (
+        <>
+          <span className="state">
+            <span className={'badge ' + state?.split(' ')[0]}>{r.error ? 'Stale' : state}</span>
+          </span>
+          <span className="progress">
+            <span>
+              <small>{balance(s, s.total, n, true)}</small>
+              <small>{Math.floor(progress)}%</small>
+            </span>
+            <span className="bar">
+              <i style={{ width: progress + '%' }} />
+            </span>
+          </span>
+          <span className="money-cell">
+            <strong>{balance(s, accrued(s, time), n, true)}</strong>
+            <small>
+              {s.remaining
+                ? s.start > time
+                  ? 'Starts ' + date(s.start)
+                  : time >= s.end
+                    ? 'Fully accrued'
+                    : 'Ends ' + date(s.end)
+                : state}
+            </small>
+          </span>
+        </>
+      ) : (
+        <span className={'row-message ' + (r.error ? 'bad' : '')}>
+          {r.loading ? (
+            <>
+              <LoaderCircle className="spin" />
+              Checking history…
+            </>
+          ) : (
+            <>
+              <TriangleAlert />
+              {r.error || 'Waiting for submission'}
+            </>
+          )}
+        </span>
+      )}
+      <ChevronRight className="chevron" />
+    </button>
+  )
+}
+
+function Ledger({ rows, open, network }: { rows: Row[]; open: (id: string) => void; network: Network }) {
+  const entries = rows
+    .flatMap((row) => {
+      const s = row.data
+      if (!s) return []
+      return [
+        { row, time: s.start, label: 'Stream start', value: s.total, coin: row.id },
+        ...s.history.map((h) => ({
+          row,
+          time: h.time,
+          label: h.kind === 'claim' ? 'Claim' : 'Stopped',
+          value: h.amount,
+          coin: h.coin,
+        })),
+      ]
+    })
+    .filter((r) => r.time <= now())
+    .sort((a, b) => b.time - a.time)
+  return (
+    <section className="content">
+      <h2>Activity</h2>
+      <div className="panel list">
+        {entries.length ? (
+          entries.map(({ row, time, label, value, coin }) => (
+            <button className="event" key={coin} onClick={() => open(row.id)}>
+              <span className="identity">
+                <Direction stream={row.data} />
+                <span>
+                  <strong>{name(row)}</strong>
+                  <small>
+                    {label} · {date(time, true)}
+                  </small>
+                </span>
+              </span>
+              <strong>{balance(row.data!, value, network)}</strong>
+              <ChevronRight className="chevron" />
+            </button>
+          ))
+        ) : (
+          <p className="blank">Activity will appear here when your streams have synced.</p>
+        )}
+      </div>
+    </section>
+  )
+}
+
+export function Dashboard({
+  session: s,
+  switchNetwork,
+}: {
+  session: Session
+  switchNetwork: (n: Network) => void
+}) {
+  const { network: n } = s
+  const library = useLibrary(s)
+  const [time, setTime] = useState(now)
+  const [sample, demo] = useState<Row[]>([])
+  const isDemo = sample.length > 0
+  const rows = isDemo ? sample : library.rows
+  const [tab, change] = useState('Streams')
+  const [filter, select] = useState('All')
+  const [query, search] = useState('')
+  const [modal, show] = useState<'import' | 'backup' | 'about' | null>(null)
+  const [selected, open] = useState('')
+  const [action, act] = useState<ActionMode>()
+  const [toast, say] = useState('')
+  const selectedRow = rows.find((r) => r.id === selected)
+  const busy = rows.some((r) => r.loading)
+  const wallet = s.wallet
+  useEffect(() => {
+    const t = setInterval(() => setTime(now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  useEffect(() => {
+    if (toast) {
+      const t = setTimeout(() => say(''), 4200)
+      return () => clearTimeout(t)
+    }
+  }, [toast])
+  function reset() {
+    show(null)
+    open('')
+    select('All')
+    search('')
+    change('Streams')
+  }
+  function add(entries: Entry[]) {
+    const count = library.add(entries)
+    reset()
+    say(
+      count
+        ? 'Saved ' + count + ' stream' + (count === 1 ? '' : 's') + '.'
+        : 'Already saved. Refreshing history.',
+    )
+  }
+  function importList() {
+    if (isDemo) {
+      demo([])
+      reset()
+    }
+    show('import')
+  }
+  const filters = ['All', ...(wallet || isDemo ? ['Incoming', 'Outgoing'] : []), 'Active', 'Closed']
+  const filtered = rows.filter((r) => {
+    const d = r.data
+    if (
+      query &&
+      ![r.label, r.id, d?.recipient, d?.clawback, d?.assetId, d && token(d, n)].some((v) =>
+        v?.toLowerCase().includes(query.toLowerCase()),
+      )
+    )
+      return false
+    if (filter === 'All') return true
+    return (
+      d &&
+      (filter === 'Active'
+        ? status(d, time) === 'Active'
+        : filter === 'Closed'
+          ? !d.remaining
+          : filter === 'Incoming'
+            ? hasRecipient(d.role)
+            : canStop(d.role))
+    )
+  })
+  return (
+    <>
+      <header>
+        <div className="shell top">
+          <button className="brand" onClick={reset}>
+            <img alt="" src="./icon.svg" />
+            Streamkeeper
+          </button>
+          <nav>
+            {(['Streams', 'Activity'] as const).map((k) => (
+              <button
+                key={k}
+                className={tab === k ? 'current' : ''}
+                aria-pressed={tab === k}
+                onClick={() => change(k)}
+              >
+                {k === 'Streams' ? <Waves /> : <Activity />}
+                {k}
+              </button>
+            ))}
+          </nav>
+          <div className="tools">
+            {!isDemo && (
+              <button
+                className="tool"
+                onClick={() => show('backup')}
+                title="Backup and restore"
+                aria-label="Backup and restore"
+              >
+                <HardDriveDownload />
+                <span>Backups</span>
+              </button>
+            )}
+            <div className="network">
+              <i />
+              {wallet || isDemo ? (
+                <span>{isDemo ? 'Demo' : networkName(n)}</span>
+              ) : (
+                <div className="select-wrap">
+                  <select
+                    aria-label="Network"
+                    value={n}
+                    onChange={(e) => switchNetwork(e.target.value as Network)}
+                  >
+                    <option value="mainnet">Mainnet</option>
+                    <option value="testnet11">Testnet11</option>
+                  </select>
+                  <ChevronDown />
+                </div>
+              )}
+            </div>
+            <button
+              className="icon wallet"
+              onClick={() => show('about')}
+              title={wallet?.name || 'Browser preview'}
+              aria-label="Wallet and network"
+            >
+              <Wallet />
+            </button>
+          </div>
+        </div>
+      </header>
+      <main className="shell">
+        {isDemo && (
+          <div className="demo-bar">
+            <span>Demo · Sample data only</span>
+            <button
+              onClick={() => {
+                demo([])
+                reset()
+              }}
+              className="link"
+            >
+              <ArrowLeft />
+              Exit demo
+            </button>
+          </div>
+        )}
+        <ErrorLine error={library.error} />
+        {tab === 'Activity' ? (
+          <Ledger rows={rows} open={open} network={n} />
+        ) : (
+          <>
+            <Hero
+              rows={rows}
+              network={n}
+              time={time}
+              start={() => act({ kind: 'create' })}
+              openImport={importList}
+              tryDemo={() => demo(examples(n))}
+            />
+            {rows.length === 0 ? (
+              <section className="empty-grid">
+                <div className="panel pad">
+                  <h2>Import existing streams</h2>
+                  <ImportBox network={n} add={add} />
+                </div>
+                <aside className="panel pad">
+                  <div className="aside-mark">
+                    <History />
+                  </div>
+                  <h3>Moving from FireAcademy?</h3>
+                  <p>
+                    Copy your stream IDs or links from the old dashboard or streaming.kuhi.to. Paste them
+                    here, one per line, to bring your history into Sage.
+                  </p>
+                  <p>Already have a saved list? Import the JSON file to restore it.</p>
+                  <button className="link" onClick={() => show('backup')}>
+                    <HardDriveDownload />
+                    Backup and restore
+                    <ChevronRight />
+                  </button>
+                </aside>
+              </section>
+            ) : (
+              <section className="content">
+                <div className="toolbar">
+                  <h2>
+                    Your streams <span>{rows.length}</span>
+                  </h2>
+                  <div className="buttons">
+                    <label className="search">
+                      <Search />
+                      <input
+                        aria-label="Find a stream"
+                        type="search"
+                        placeholder="Find a stream"
+                        value={query}
+                        onChange={(e) => search(e.target.value)}
+                      />
+                    </label>
+                    {!isDemo && (
+                      <button
+                        className="icon outline"
+                        title="Refresh all"
+                        aria-label="Refresh all"
+                        onClick={() => library.refresh()}
+                        disabled={busy}
+                      >
+                        <RefreshCw className={busy ? 'spin' : ''} />
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="filters">
+                  {filters.map((f) => (
+                    <button
+                      aria-pressed={filter === f}
+                      onClick={() => select(f)}
+                      className={filter === f ? 'active' : ''}
+                      key={f}
+                    >
+                      {f}
+                    </button>
+                  ))}
+                </div>
+                <div className="panel list">
+                  <div className="table-head">
+                    <span>Stream</span>
+                    <span>Status</span>
+                    <span>Accrued / total</span>
+                    <span>Claimable</span>
+                    <span />
+                  </div>
+                  {filtered.map((r) => (
+                    <StreamRow key={r.id} r={r} n={n} time={time} open={() => open(r.id)} />
+                  ))}
+                  {!filtered.length && (
+                    <div className="blank">
+                      No matching streams.{' '}
+                      <button className="link" onClick={reset}>
+                        Clear filters
+                      </button>
+                    </div>
+                  )}
+                </div>
+                {!isDemo && (
+                  <small className="foot">
+                    {busy
+                      ? 'Checking Coinset…'
+                      : 'Amounts update every second. Refresh to check for new claims.'}
+                  </small>
+                )}
+              </section>
+            )}
+          </>
+        )}
+      </main>
+      {modal === 'import' && (
+        <Modal title="Import streams" close={() => show(null)}>
+          <ImportBox network={n} add={add} />
+        </Modal>
+      )}
+      {modal === 'backup' && (
+        <Backups network={n} entries={rows} openImport={importList} close={() => show(null)} />
+      )}
+      {modal === 'about' && (
+        <Modal title="Wallet and network" close={() => show(null)}>
+          <div className="stack">
+            <h3>
+              {wallet?.name || 'Browser preview'} · {networkName(n)}
+            </h3>
+            <p>
+              {wallet
+                ? 'Sage checks which receiving and clawback addresses you control. A stream sent without clawback may appear as Watching.'
+                : 'You can import, track and back up streams here. Open the ZIP in Sage to create, claim or stop a stream. Export a backup to transfer your list between the browser and Sage.'}
+            </p>
+            <p>
+              Coinset provides public chain records. Streamkeeper checks the stream puzzle and amounts
+              locally. Data may lag the chain.
+            </p>
+            <small>Streamkeeper v0.1.0 · CHIP-0041</small>
+          </div>
+        </Modal>
+      )}
+      {selectedRow && (
+        <Details
+          key={selected}
+          row={selectedRow}
+          time={time}
+          session={s}
+          demo={isDemo}
+          close={() => open('')}
+          rename={(label) => library.rename(selected, label)}
+          remove={() => {
+            library.remove(selected)
+            open('')
+          }}
+          retry={() => library.refresh([selected])}
+          act={(m) => {
+            open('')
+            act(m)
+          }}
+        />
+      )}
+      {action && (
+        <Actions
+          mode={action}
+          session={isDemo ? { network: n } : s}
+          close={() => act(undefined)}
+          save={(e) => {
+            library.add([e], false)
+            reset()
+          }}
+          refresh={(id) => library.refresh([id])}
+        />
+      )}
+      {toast && (
+        <div role="status" className="toast">
+          {toast}
+        </div>
+      )}
+    </>
+  )
+}

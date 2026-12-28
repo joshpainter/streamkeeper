@@ -1,0 +1,54 @@
+# Streamkeeper
+
+Streamkeeper is a [Sage Wallet](https://github.com/xch-dev/sage) app for [CHIP-0041 payment streams](https://github.com/Chia-Network/chips/blob/main/CHIPs/chip-0041.md) on Chia. Follow existing streams, back up IDs, create XCH or CAT streams, claim accrued payments, and stop streams that allow clawback.
+
+## Install
+
+In Sage 0.14.0 or newer, open Apps, choose the URL installation option, and enter the following address. Keeping the URL installation lets Sage check for updated snapshots.
+
+```text
+https://joshpainter.github.io/streamkeeper/
+```
+
+[Open the browser preview](https://joshpainter.github.io/streamkeeper/) to try the demo, track real stream IDs, or preview a payment schedule. Signing and submission require a Sage signing wallet. Browser and Sage watchlists are separate.
+
+This is an early build. Transaction tests use the Chia SDK simulator and a simulated Sage bridge. Start on Testnet11 and verify every detail in Sage before approving. No independent audit has been performed.
+
+## Move an existing watchlist
+
+1. Save your stream IDs from the previous dashboard. Copy the IDs or links before losing access to its browser storage.
+2. In Streamkeeper, choose the same network. Paste IDs or links one per line, or import the previous dashboard's savedStreams JSON array. Links from streaming.fireacademy.io and streaming.kuhi.to are parsed locally. A backup can also be merged into an existing list.
+3. Open any row to name it, see the schedule and payments, or copy the stream ID. Use **Backups** to download or copy the IDs and labels. Store that plain-text file privately. Removing an entry from the watchlist leaves its on-chain stream alone.
+
+A stream ID identifies the original streaming coin. Streamkeeper follows its confirmed spends through partial claims until it finds the live coin, a final payout, or a clawback. It checks puzzle reveals, launch memos and payment outputs with the [Chia Wallet SDK](https://github.com/xch-dev/chia-wallet-sdk). Accrual is estimated from the remaining coin with integer arithmetic and the device clock. Refresh to check for new on-chain claims. A lookup failure keeps the ID available for backup and retry.
+
+## Send or receive
+
+- **New stream** accepts a recipient address for the selected network, an amount, a start and end time, and a fee in base-currency mojos. Use a 64-digit hex asset ID for a standard CAT. XCH has 12 decimal places, CATs have 3. The full amount locks on confirmation. A future start delays accrual.
+- **Allow clawback** uses the first funding coin's wallet address. If disabled, the sender cannot stop the stream. Review the exact addresses and terms, then approve signing in Sage. The ID is saved locally before broadcast. Share it with the recipient. Check Sage for confirmation before retrying an uncertain submission.
+- **Claim payment** requests the accrued portion. A claim needs a spendable base coin to authorize the recipient, even with a zero fee. Each claim requires a separate Sage approval. There is no unattended signing.
+- **Stop stream** sends the earned portion to the recipient and returns the rest to the clawback address. The cutoff allows ten minutes for confirmation, or uses the scheduled start if later. Review the exact split before approval.
+
+## Data and limitations
+
+IDs and labels are kept in local webview storage by network and wallet fingerprint. Only the selected network's Coinset API receives coin IDs and block heights for lookups. Coinset is trusted for chain inclusion, ordering, and freshness. Streamkeeper runs no account server, requests no secret key and has no analytics. Back up IDs before clearing storage, changing installations or switching devices.
+
+The watchlist is ID-based. There is no wallet-wide search. Sage checks the recipient and clawback addresses locally. An irrevocable outgoing stream can appear under Watching. The app supports standard BLS wallet coins and non-revocable CATs. The list holds 500 IDs and follows up to 512 spends per ID. Funding considers up to 5,000 coins per asset and 100 total inputs. Fees are entered manually and zero may be insufficient.
+
+## Development
+
+Use Node 22.16 or later in the 22.x line and npm. The tests use Node's WebAssembly modules flag.
+
+```sh
+npm ci
+npm run dev
+npm test
+npm run build
+npx playwright install chromium
+npm run test:e2e
+npm run package
+```
+
+The build writes a static site and a finalized Sage manifest to dist. The package step uses the zip command and creates an installable archive under artifacts. Run npm run check:example for an optional read-only check against the public Testnet11 sample from CHIP-0041. No personal IDs are required.
+
+The Pages workflow tests pull requests and deploys the built snapshot on pushes to main. To release a new version, update package.json, package-lock.json and sage-manifest.json together. Verify the [published manifest](https://joshpainter.github.io/streamkeeper/sage-manifest.json) after a deployment.

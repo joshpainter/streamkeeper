@@ -1,0 +1,350 @@
+import { useRef, useState, type FormEvent } from 'react'
+import {
+  ArrowRight,
+  ArrowUpFromLine,
+  Check,
+  Download,
+  FileUp,
+  FolderInput,
+  PenLine,
+  RefreshCw,
+  Trash2,
+} from 'lucide-react'
+import {
+  accrued,
+  backup,
+  cleanLabel,
+  networkName,
+  paid,
+  readEntries,
+  scale,
+  status,
+  units,
+  type Entry,
+  type Network,
+  type Row,
+} from './model'
+import {
+  balance,
+  CopyButton,
+  date,
+  Detail,
+  ErrorLine,
+  Fact,
+  message,
+  Modal,
+  name,
+  token,
+} from './components'
+import { mayAct, type Session } from './sage'
+import type { ActionMode } from './Actions'
+
+export function ImportBox({ network, add }: { network: Network; add: (entries: Entry[]) => void }) {
+  const [input, setInput] = useState('')
+  const [error, setError] = useState('')
+  const picker = useRef<HTMLInputElement>(null)
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    try {
+      const entries = readEntries(input, network)
+      if (!entries.length) throw Error('Paste an ID or choose a backup first.')
+      add(entries)
+      setInput('')
+      setError('')
+    } catch (e) {
+      setError(message(e))
+    }
+  }
+  return (
+    <form className="import-form stack" onSubmit={submit}>
+      <label>
+        Stream IDs or links
+        <textarea
+          value={input}
+          autoComplete="off"
+          spellCheck={false}
+          onChange={(e) => {
+            setError('')
+            setInput(e.target.value)
+          }}
+          rows={3}
+          placeholder={
+            (network === 'mainnet' ? 'stream1' : 'tstream1') +
+            '…  Paste one or more IDs, links, or backup JSON'
+          }
+        />
+      </label>
+      <input
+        hidden
+        type="file"
+        ref={picker}
+        accept=".json,.txt"
+        onChange={async (e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          if (!file) return
+          try {
+            if (file.size > 256000) throw Error('Choose a file smaller than 256 KB.')
+            setInput(await file.text())
+            setError('')
+          } catch (e) {
+            setError(message(e))
+          }
+        }}
+      />
+      <ErrorLine error={error} />
+      <div className="buttons spaced">
+        <button type="button" className="link" onClick={() => picker.current?.click()}>
+          <FileUp />
+          Choose file
+        </button>
+        <button className="primary" disabled={!input.trim()}>
+          Import streams
+          <ArrowRight />
+        </button>
+      </div>
+      <small>
+        IDs stay in this watchlist. Coinset receives coin IDs to load {networkName(network)} history.
+        Labels stay on this device.
+      </small>
+    </form>
+  )
+}
+
+export function Backups({
+  network,
+  entries,
+  close,
+  openImport,
+}: {
+  network: Network
+  entries: Entry[]
+  close: () => void
+  openImport: () => void
+}) {
+  const text = backup(entries, network)
+  return (
+    <Modal title="Back up your streams" close={close}>
+      <div className="stack">
+        <p>
+          Keep a copy of your {networkName(network)} IDs and labels outside this app. Clearing app data
+          can erase this watchlist.
+        </p>
+        {!!entries.length && (
+          <>
+            <textarea
+              rows={5}
+              aria-label="Backup JSON"
+              className="mono"
+              value={text}
+              onFocus={(e) => e.target.select()}
+              readOnly
+            />
+            <div className="buttons">
+              <CopyButton text value={text} label="Copy JSON" />
+              <a
+                className="primary grow"
+                href={'data:application/json;charset=utf-8,' + encodeURIComponent(text)}
+                download={
+                  'streamkeeper-' + network + '-' + new Date().toISOString().slice(0, 10) + '.json'
+                }
+              >
+                <Download />
+                Download JSON
+              </a>
+            </div>
+          </>
+        )}
+        <small>
+          Backups are plain text and reveal the streams you follow. Copy the JSON if your wallet blocks
+          downloads.
+        </small>
+        <button className="outline" onClick={openImport}>
+          <FolderInput />
+          Restore or merge a backup
+        </button>
+      </div>
+    </Modal>
+  )
+}
+
+interface DetailsProps {
+  row: Row
+  session: Session
+  time: number
+  demo: boolean
+  close: () => void
+  rename: (label: string) => void
+  remove: () => void
+  retry: () => void
+  act: (m: ActionMode) => void
+}
+export function Details({
+  row,
+  session: s,
+  time,
+  demo,
+  close,
+  rename,
+  remove,
+  retry,
+  act,
+}: DetailsProps) {
+  const [editing, edit] = useState(false)
+  const [label, setLabel] = useState(row.label)
+  const [confirm, ask] = useState(false)
+  const [error, setError] = useState('')
+  const data = row.data
+  const n = s.network
+  const guarded = (fn: () => void) => {
+    try {
+      fn()
+    } catch (e) {
+      setError(message(e))
+    }
+  }
+  return (
+    <Modal title="Stream details" close={close}>
+      <div className="stack">
+        {editing ? (
+          <form
+            className="buttons"
+            onSubmit={(e) => {
+              e.preventDefault()
+              guarded(() => {
+                rename(cleanLabel(label))
+                edit(false)
+              })
+            }}
+          >
+            <input
+              autoFocus
+              maxLength={64}
+              aria-label="Stream name"
+              placeholder="Stream name"
+              value={label}
+              onChange={(e) => setLabel(e.target.value)}
+            />
+            <button className="primary">
+              <Check />
+              Save
+            </button>
+          </form>
+        ) : (
+          <div className="buttons">
+            <h3 className="wrap">{name(row)}</h3>
+            {!demo && (
+              <button className="icon" aria-label="Edit stream name" onClick={() => edit(true)}>
+                <PenLine />
+              </button>
+            )}
+          </div>
+        )}
+        <ErrorLine error={error || row.error || ''} />
+        {data && (
+          <>
+            <div className="box">
+              <div className="fact">
+                <span>Claimable now</span>
+                <span className="status">{status(data, time)}</span>
+              </div>
+              <h2>
+                {units(accrued(data, time), scale(data))} {token(data, n)}
+              </h2>
+              <Fact label="Total">{balance(data, data.total, n)}</Fact>
+              <Fact label="Paid out">{balance(data, paid(data), n)}</Fact>
+              <Fact label="Still locked">{balance(data, data.remaining - accrued(data, time), n)}</Fact>
+              {!!data.returned && <Fact label="Returned">{balance(data, data.returned, n)}</Fact>}
+              <Fact label="Starts">{date(data.start, true)}</Fact>
+              <Fact label="Scheduled end">{date(data.end, true)}</Fact>
+            </div>
+            {!demo && !row.error && (
+              <div className="buttons actions">
+                {mayAct(s, data, false) && (
+                  <button
+                    className="primary grow"
+                    disabled={!accrued(data, time) || row.loading}
+                    onClick={() => act({ kind: 'claim', row })}
+                  >
+                    <ArrowUpFromLine />
+                    Claim payment
+                  </button>
+                )}
+                {mayAct(s, data, true) && time < data.end && (
+                  <button
+                    className="outline danger grow"
+                    disabled={row.loading}
+                    onClick={() => act({ kind: 'stop', row })}
+                  >
+                    Stop stream
+                  </button>
+                )}
+              </div>
+            )}
+            {data.assetId && <Detail title="CAT asset ID" value={data.assetId} />}
+            <Detail title="Recipient" value={data.recipient} />
+            {data.clawback ? (
+              <Detail title="Clawback address" value={data.clawback} />
+            ) : (
+              <Fact label="Clawback">Disabled</Fact>
+            )}
+          </>
+        )}
+        <Detail title="Stream ID" value={row.id} />
+        {data && (
+          <>
+            <h3>Payment history · {data.history.length}</h3>
+            {data.history.length === 0 ? (
+              <small>No payments yet.</small>
+            ) : (
+              <div className="history">
+                {data.history
+                  .slice()
+                  .reverse()
+                  .map((h) => (
+                    <Fact key={h.coin} label={date(h.time, true)}>
+                      {h.kind === 'clawback' ? 'Stop · ' : ''}
+                      {balance(data, h.amount, n)}
+                    </Fact>
+                  ))}
+              </div>
+            )}
+            {!demo && (
+              <small>
+                Last checked {date(data.checked, true)}. The live amount uses your device clock.
+              </small>
+            )}
+          </>
+        )}
+        {!demo &&
+          (confirm ? (
+            <div className="stack">
+              <p>
+                Remove this stream from your device? Keep a copy of its ID. This leaves the on-chain
+                stream unchanged.
+              </p>
+              <div className="buttons">
+                <button className="outline" onClick={() => ask(false)}>
+                  Cancel
+                </button>
+                <button className="outline danger" onClick={() => guarded(remove)}>
+                  Remove from watchlist
+                </button>
+              </div>
+            </div>
+          ) : (
+            <div className="buttons spaced">
+              <button className="link danger" onClick={() => ask(true)}>
+                <Trash2 />
+                Remove
+              </button>
+              <button className="outline" disabled={row.loading} onClick={retry}>
+                <RefreshCw className={row.loading ? 'spin' : ''} />
+                Refresh
+              </button>
+            </div>
+          ))}
+      </div>
+    </Modal>
+  )
+}

@@ -1,0 +1,39 @@
+{
+  "name": "streamkeeper",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build && node scripts/notices.mjs && sage-app finalize-manifest --source ./sage-manifest.json --dist ./dist",
+    "preview": "vite preview",
+    "test": "node --experimental-wasm-modules --import tsx --test tests/*.test.ts",
+    "test:e2e": "playwright test",
+    "format": "prettier --write src tests e2e scripts *.ts",
+    "package": "npm run build && node scripts/package.mjs",
+    "check:example": "node --experimental-wasm-modules --import tsx scripts/check-example.ts",
+    "verify:site": "node scripts/verify-site.mjs"
+  },
+  "dependencies": {
+    "@fontsource-variable/inter": "6.0.1",
+    "@fontsource-variable/manrope": "6.0.0",
+    "bech32": "2.0.0",
+    "chia-wallet-sdk-wasm": "0.40.0",
+    "lossless-json": "4.3.4",
+    "lucide-react": "1.96.0",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "sage-app-sdk": "0.14.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.66.1",
+    "@types/node": "22.20.8",
+    "@types/react": "19.3.4",
+    "@types/react-dom": "19.3.0",
+    "prettier": "3.10.3",
+    "tsx": "4.23.16",
+    "typescript": "5.9.3",
+    "vite": "7.3.8",
+    "vite-plugin-wasm": "3.6.0"
+  }
+}
