@@ -79,6 +79,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   const row = mode.kind === 'create' ? undefined : mode.row
   const data = row?.data
   const stop = mode.kind === 'stop'
+  const enabled = !!s.client && s.wallet?.kind === 'bls'
   const [label, setLabel] = useState('')
   const [recipient, setRecipient] = useState('')
   const [cat, setCat] = useState(false)
@@ -89,7 +90,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   const [end, setEnd] = useState(() => local(now() + 30 * 86400))
   const [cancelable, setCancelable] = useState(true)
   const [fee, setFee] = useState('0')
-  const [suggested, setSuggested] = useState(false)
+  const [suggested, setSuggested] = useState(enabled)
   const [built, setBuilt] = useState<Prepared>()
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState(false)
@@ -100,7 +101,6 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   const title = mode.kind === 'create' ? 'New stream' : stop ? 'Stop stream' : 'Claim payment'
   const from = scheduled ? Date.parse(start) / 1000 : now()
   const to = Date.parse(end) / 1000
-  const enabled = !!s.client && s.wallet?.kind === 'bls'
   const selectedAsset = data?.assetId ?? (cat ? asset.trim() : undefined)
   const draft = cat ? assetKey(asset) : ''
   useEffect(() => {
@@ -221,10 +221,11 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
             </small>
           )}
           {built.feeSource === 'minimum' && (
-            <p className="note warning">
-              Coinset’s estimate was unavailable. This fee uses the Chia SDK minimum rate. Confirmation
-              may take longer.
-            </p>
+            <ErrorLine
+              area="Network fee"
+              role="status"
+              error="Coinset’s estimate was unavailable. This fee uses the Chia SDK minimum rate. Confirmation may take longer."
+            />
           )}
           {selectedAsset && <AssetDetails id={hex(bytes(selectedAsset, 32))} display={display} />}
           <Detail title="Recipient" value={data?.recipient ?? recipient.trim()} />
@@ -240,7 +241,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
             <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />I
             checked these terms and want to submit this {networkName(network)} transaction.
           </label>
-          <ErrorLine error={error} />
+          <ErrorLine area={title} error={error} />
           {attempted && !busy && (
             <p className="note warning">
               Check Sage for a pending transaction before trying again. The stream ID is saved.
@@ -266,7 +267,26 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
           </div>
         </div>
       ) : (
-        <form className="stack" onSubmit={prepare}>
+        <form
+          className="stack"
+          onSubmit={prepare}
+          onChange={() => setError('')}
+          onInvalid={(event) => {
+            event.preventDefault()
+            const field = event.target
+            if (
+              field instanceof HTMLInputElement &&
+              field === event.currentTarget.querySelector(':invalid')
+            ) {
+              field.focus()
+              setError(
+                field.validity.patternMismatch
+                  ? 'Enter the network fee in whole mojos.'
+                  : 'Complete the required fields before reviewing the transaction.',
+              )
+            }
+          }}
+        >
           {row && data ? (
             <>
               <h3 className="wrap">{display.name(row)}</h3>
@@ -419,7 +439,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
               </label>
             )}
           </div>
-          <ErrorLine error={error} />
+          <ErrorLine area={title} error={error} />
           {enabled ? (
             <button className="primary" disabled={!!busy}>
               {busy || 'Review in ' + networkName(network)}

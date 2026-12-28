@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { AlertCircle, Check, Copy, X } from 'lucide-react'
+import { createPortal } from 'react-dom'
+import { AlertCircle, Bug, Check, Code2, Copy, ExternalLink, X } from 'lucide-react'
+import { inSage, openInBrowser } from './sage'
+import { issueUrl, repository, type ReportArea } from './project'
 import type { TokenDisplay } from './tokens'
 
 export const message = (e: unknown) =>
@@ -11,12 +14,89 @@ export const date = (seconds: number, long = false) =>
     year: 'numeric',
     ...(long ? { hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short' } : {}),
   })
-export function ErrorLine({ error }: { error: string }) {
+export function GitHubLink({ area, error }: { area?: ReportArea; error?: string }) {
+  const [pending, setPending] = useState(false)
+  const [manual, setManual] = useState('')
+  const sage = inSage()
+  const label = area ? 'Report a bug' : 'View code on GitHub'
+  const props = {
+    className: area ? 'report' : 'link source',
+    'aria-label': label,
+    title: area ? 'Review and submit a public issue on GitHub' : 'Open the Streamkeeper repository',
+  }
+  const content = (
+    <>
+      {area ? <Bug /> : <Code2 />}
+      <span>{label}</span>
+      {!area && <ExternalLink />}
+    </>
+  )
+  const target = () => (area ? issueUrl(area, sage, error) : repository)
+  if (!sage)
+    return (
+      <a {...props} href={target()} target="_blank" rel="noopener noreferrer">
+        {content}
+      </a>
+    )
+
+  async function open() {
+    const url = target()
+    setPending(true)
+    try {
+      if (!(await openInBrowser(url))) setManual(url)
+    } catch {
+      setManual(url)
+    } finally {
+      setPending(false)
+    }
+  }
+  return (
+    <>
+      <button {...props} type="button" disabled={pending} onClick={() => void open()}>
+        {content}
+      </button>
+      {manual &&
+        createPortal(
+          <Modal title={label} close={() => setManual('')}>
+            <div className="stack">
+              <p>
+                {area
+                  ? 'Copy this link into your browser to review and submit the public issue on GitHub. Keep wallet details private.'
+                  : 'Copy this link into your browser to view the Streamkeeper repository.'}
+              </p>
+              <textarea
+                aria-label="GitHub link"
+                readOnly
+                rows={3}
+                onFocus={(e) => e.target.select()}
+                value={manual}
+              />
+              <CopyButton label="Copy link" text value={manual} />
+            </div>
+          </Modal>,
+          document.body,
+        )}
+    </>
+  )
+}
+
+export function ErrorLine({
+  error,
+  area,
+  role = 'alert',
+}: {
+  error: string
+  area: ReportArea
+  role?: 'alert' | 'status'
+}) {
   return error ? (
-    <p className="error" role="alert">
-      <AlertCircle size={16} />
-      {error}
-    </p>
+    <div className="error">
+      <p role={role}>
+        <AlertCircle size={16} />
+        <span>{error}</span>
+      </p>
+      <GitHubLink area={area} error={error} />
+    </div>
   ) : null
 }
 export function Modal({
@@ -51,7 +131,7 @@ export function Modal({
       <div className="modal">
         <div className="modal-head">
           <h2>{title}</h2>
-          <button aria-label="Close" className="icon" disabled={locked} onClick={close}>
+          <button type="button" aria-label="Close" className="icon" disabled={locked} onClick={close}>
             <X />
           </button>
         </div>

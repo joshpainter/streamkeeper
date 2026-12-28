@@ -1,9 +1,38 @@
-import { useEffect, useState } from 'react'
+import { Component, useEffect, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { connect, scope, type Session } from './sage'
 import { Dashboard } from './Dashboard'
-import { message } from './components'
+import { ErrorLine, message } from './components'
+import { Footer } from './Footer'
 import './style.css'
+
+function Failure({ error }: { error?: string }) {
+  return (
+    <main className="shell">
+      <h2>Streamkeeper</h2>
+      <ErrorLine
+        area={error ? 'Startup' : 'App display'}
+        error={
+          error ||
+          'Streamkeeper could not display this screen. If you just submitted a transaction, check Sage before trying again.'
+        }
+      />
+      <button className="primary" onClick={() => location.reload()}>
+        Reload app
+      </button>
+    </main>
+  )
+}
+
+class AppBoundary extends Component {
+  state = { failed: false }
+  static getDerivedStateFromError() {
+    return { failed: true }
+  }
+  render() {
+    return this.state.failed ? <Failure /> : <App />
+  }
+}
 
 function App() {
   const [session, setSession] = useState<Session>()
@@ -42,20 +71,12 @@ function App() {
       untheme()
     }
   }, [session])
+  if (error) return <Failure error={error} />
   if (!session)
     return (
       <main className="shell">
         <h2>Streamkeeper</h2>
-        {error ? (
-          <>
-            <p>{error}</p>
-            <button className="primary" onClick={() => location.reload()}>
-              Retry
-            </button>
-          </>
-        ) : (
-          'Opening…'
-        )}
+        Opening…
       </main>
     )
   return (
@@ -66,4 +87,9 @@ function App() {
     />
   )
 }
-createRoot(document.getElementById('root')!).render(<App />)
+createRoot(document.getElementById('root')!).render(
+  <>
+    <AppBoundary />
+    <Footer />
+  </>,
+)

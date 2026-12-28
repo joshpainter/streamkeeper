@@ -35,7 +35,17 @@ A stream ID identifies the original streaming coin. Streamkeeper follows its con
 
 If a peer reports `ASSERT_SECONDS_ABSOLUTE_FAILED`, check Sage for a pending transaction before trying again. Wait for the next transaction block, refresh the stream and review a new claim. Raising the network fee cannot satisfy a time lock. Streamkeeper never retries a submission automatically.
 
-For creation, claims and stops, enter a fee in base-currency mojos or select **Use suggested fee**. Streamkeeper uses [Sage’s Standard fee calculation](https://github.com/xch-dev/sage/blob/main/crates/sage/src/utils/fees.rs) with Coinset’s five-minute target. It sends only a fixed sample cost and target times for the estimate. The Chia Wallet SDK measures your actual transaction cost locally, including extra inputs needed to cover the fee. If estimates are unavailable, the review identifies the SDK minimum rate as the fallback. Check the exact fee before signing. Confirmation times vary.
+For creation, claims and stops, **Use suggested fee** starts checked. Clear it to enter a fee in base-currency mojos. Streamkeeper uses [Sage’s Standard fee calculation](https://github.com/xch-dev/sage/blob/main/crates/sage/src/utils/fees.rs) with Coinset’s five-minute target. It sends only a fixed sample cost and target times for the estimate. The Chia Wallet SDK measures your actual transaction cost locally, including extra inputs needed to cover the fee. If estimates are unavailable, the review identifies the SDK minimum rate as the fallback. Check the exact fee before signing. Confirmation times vary.
+
+## Updates and bug reports
+
+The footer shows the installed version and a **View code on GitHub** link. On launch and about once an hour while visible, Streamkeeper checks the [public manifest](https://joshpainter.github.io/streamkeeper/sage-manifest.json) for a newer stable version. This requires access to `https://joshpainter.github.io`. The request omits cookies, referrer, wallet data and stream details. Offline checks are skipped quietly.
+
+If **Update is available** appears for a URL installation, open Apps in Sage, right-click Streamkeeper, and choose **Check for update** or review the available update. Sage handles installation. In browser preview, reload the page.
+
+Choose **Report a bug** in the header or next to an error. The [GitHub issue editor](https://github.com/joshpainter/streamkeeper/issues/new) opens with the Streamkeeper version, Sage or browser preview, the current screen and, where applicable, a predefined error category. Raw error text and wallet data stay local. Sign in to GitHub, describe what happened and review the draft before submitting. Issues are public. Keep recovery words, addresses, wallet details and stream IDs private.
+
+Sage may ask for permission to open external links when you select either GitHub action. If the link cannot open, you can copy it into your browser.
 
 ## Token names
 

@@ -17,8 +17,21 @@ export function scope(s: Session) {
   return 'streamkeeper:v1:' + s.network + ':' + (s.wallet?.fingerprint ?? 'browser')
 }
 
+export const inSage = () => hasSageBridge() || isSageRuntimeAvailable()
+
+// A user can open project links even when no signing wallet is available.
+export async function openInBrowser(url: string) {
+  const client = await getSageClient()
+  const capability = 'environment.open_external_url'
+  if (!(await client.app.getCapabilities()).includes(capability)) {
+    const result = await client.app.requestPermissionGrants({ capabilities: [capability] })
+    if (!result.granted) return false
+  }
+  return (await client.environment.openExternalUrl({ url })).opened
+}
+
 export async function connect(): Promise<Session> {
-  if (!hasSageBridge() && !isSageRuntimeAvailable()) return { network: 'mainnet' }
+  if (!inSage()) return { network: 'mainnet' }
   const client = await getSageClient()
   const [{ networkId }, { wallet }] = await Promise.all([
     client.environment.getNetwork(),

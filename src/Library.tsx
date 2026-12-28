@@ -105,7 +105,7 @@ export function ImportBox({ network, add }: { network: Network; add: (entries: E
       />
       <div id={feedbackId} className="import-feedback">
         {error || invalid ? (
-          <ErrorLine error={error || invalid} />
+          <ErrorLine area="Import streams" error={error || invalid} />
         ) : ready ? (
           <small role="status">
             <Check aria-hidden="true" />
@@ -295,7 +295,7 @@ export function Details({
             )}
           </div>
         )}
-        <ErrorLine error={error || row.error || block.error || ''} />
+        <ErrorLine area="Stream details" error={error || row.error || block.error || ''} />
         {data && (
           <>
             <div className="box">

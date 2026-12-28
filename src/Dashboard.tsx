@@ -36,7 +36,8 @@ import {
   type Stream,
   now,
 } from './model'
-import { ErrorLine, Modal, date } from './components'
+import { ErrorLine, GitHubLink, Modal, date } from './components'
+import { version } from './project'
 import { Backups, Details, ImportBox } from './Library'
 import { Actions, type ActionMode } from './Actions'
 import type { TokenDisplay } from './tokens'
@@ -170,7 +171,7 @@ function StreamRow({
   const s = r.data
   const progress = s ? Number(((paid(s) + accrued(s, time)) * 10000n) / s.total) / 100 : 0
   const state = s && status(s, time)
-  return (
+  const row = (
     <button className="stream-row" onClick={open}>
       <span className="identity">
         <Direction stream={s} />
@@ -220,7 +221,7 @@ function StreamRow({
           </span>
         </>
       ) : (
-        <span className={'row-message ' + (r.error ? 'bad' : '')}>
+        <span className="row-message">
           {r.loading ? (
             <>
               <LoaderCircle className="spin" />
@@ -229,13 +230,20 @@ function StreamRow({
           ) : (
             <>
               <TriangleAlert />
-              {r.error || 'Waiting for submission'}
+              {r.error ? 'Open to refresh' : 'Waiting for submission'}
             </>
           )}
         </span>
       )}
       <ChevronRight className="chevron" />
     </button>
+  )
+  if (!r.error || r.loading) return row
+  return (
+    <>
+      {row}
+      <ErrorLine area="Streams" error={r.error} />
+    </>
   )
 }
 
@@ -308,7 +316,7 @@ export function Dashboard({
   const rows = isDemo ? sample : library.rows
   const names = useTokenNames(s, rows, isDemo)
   const { display } = names
-  const [tab, change] = useState('Streams')
+  const [tab, change] = useState<'Streams' | 'Activity'>('Streams')
   const [filter, select] = useState('All')
   const [query, search] = useState('')
   const [modal, show] = useState<'import' | 'backup' | 'about' | null>(null)
@@ -403,6 +411,7 @@ export function Dashboard({
                 {k}
               </button>
             ))}
+            <GitHubLink area={tab} />
           </nav>
           <div className="tools">
             {!isDemo && (
@@ -461,7 +470,7 @@ export function Dashboard({
             </button>
           </div>
         )}
-        <ErrorLine error={library.error} />
+        <ErrorLine area="Watchlist" error={library.error} />
         {tab === 'Activity' ? (
           <Ledger rows={rows} open={open} display={display} />
         ) : (
@@ -618,10 +627,10 @@ export function Dashboard({
                     Turning this off stops lookups. Revoke the permission in Sage to remove access.
                   </small>
                 )}
-                <ErrorLine error={names.error} />
+                <ErrorLine area="Sage token names" error={names.error} />
               </div>
             )}
-            <small>Streamkeeper v0.1.2 · CHIP-0041</small>
+            <small>Streamkeeper v{version} · CHIP-0041</small>
           </div>
         </Modal>
       )}

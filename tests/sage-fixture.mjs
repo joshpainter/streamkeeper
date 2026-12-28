@@ -32,6 +32,7 @@ function sample(cat) {
   const { id, spends } = launch([{ coin: token?.coin ?? sender.coin, pk: sender.pk, cat: token }], {
     network: 'testnet11',
     recipient: u.puzzleHash,
+    clawback: cat ? undefined : sender.puzzleHash,
     assetId,
     start,
     end: start + 100,

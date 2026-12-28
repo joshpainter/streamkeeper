@@ -1,9 +1,16 @@
 import { expect, test, type Page } from '@playwright/test'
 import { encode, streamId } from '../src/model'
+import { publishedManifest, repository, version } from '../src/project'
 import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
 const sbx = 'a628c1c2c6fcb74d53746157e438e108eab5c0bb3e5c80ff9b1910b3e4832913'
 const id = streamId('mainnet', new Uint8Array(32).fill(4))
+
+test.beforeEach(async ({ page }) => {
+  await page.route(publishedManifest, (route) =>
+    route.fulfill({ json: { name: 'Streamkeeper', version } }),
+  )
+})
 
 test('demo is isolated, filterable and fits narrow screens', async ({ page }) => {
   await page.goto('/')
@@ -51,11 +58,12 @@ test('invalid input, failed lookup, restore, merge and local removal', async ({ 
   await expect(page.getByRole('status')).toHaveText('1 valid stream ID')
   await expect(submit).toBeEnabled()
   await submit.click()
-  await expect(page.locator('.row-message')).toContainText('503')
+  await expect(page.locator('.list .error')).toContainText('503')
+  await expect(page.locator('.list .report')).toHaveAttribute('href', /Coinset\+HTTP\+503/)
   await page.getByRole('button', { name: 'Import', exact: true }).click()
   await text.fill('[]')
   await expect(submit).toBeDisabled()
-  await expect(page.getByRole('alert')).toContainText('No stream IDs')
+  await expect(page.getByRole('dialog').getByRole('alert')).toContainText('No stream IDs')
   await text.fill(id + ' ' + streamId('mainnet', new Uint8Array(32)))
   await expect(page.getByRole('dialog').getByRole('status')).toHaveText('2 valid stream IDs')
   await expect(submit).toBeEnabled()
@@ -117,7 +125,11 @@ async function mockSage(page: Page, network = 'testnet11') {
       const wallet = { name: 'Test wallet', kind: 'bls', fingerprint: 1234, network_id: network }
       let changed: (event: { full: string[] }) => void = () => {}
       const permission = 'wallet.get_transactions'
-      const grants = () => (sessionStorage.granted ? [permission] : [])
+      const external = 'environment.open_external_url'
+      const grants = () => [
+        ...(sessionStorage.granted ? [permission] : []),
+        ...(sessionStorage.links ? [external] : []),
+      ]
       const queries: object[] = []
       const noop = () => () => {}
       let approved = false
@@ -141,6 +153,12 @@ async function mockSage(page: Page, network = 'testnet11') {
               return () => {}
             },
             requestPermissionGrants: async ({ capabilities }: { capabilities: string[] }) => {
+              if (capabilities.includes(external)) {
+                calls.push(...capabilities)
+                if (sessionStorage.decline) return { granted: false }
+                sessionStorage.links = 'yes'
+                changed({ full: grants() })
+              }
               if (capabilities.includes(permission)) {
                 calls.push(...capabilities)
                 if (sessionStorage.decline) return { granted: false }
@@ -152,6 +170,11 @@ async function mockSage(page: Page, network = 'testnet11') {
           },
           environment: {
             getNetwork: async () => ({ networkId: network }),
+            openExternalUrl: async ({ url }: { url: string }) => {
+              if (!sessionStorage.links) throw Error('Permission required')
+              sessionStorage.externalUrl = url
+              return { opened: !sessionStorage.cancelLink }
+            },
             theme: {
               onChanged: (fn: (event: { theme: { name: string; mostLike: string } }) => void) => {
                 themes.add(fn)
@@ -163,7 +186,10 @@ async function mockSage(page: Page, network = 'testnet11') {
           },
           wallet: {
             onSelectedWalletChanged: noop,
-            getWallet: async () => ({ wallet }),
+            getWallet: async () => {
+              if (sessionStorage.startupFailure) throw Error(sessionStorage.startupFailure)
+              return { wallet }
+            },
             checkAddress: async () => ({ valid: true }),
             getTransactions: async (query: { find_value: string }) => {
               queries.push(query)
@@ -208,6 +234,10 @@ test('Sage creation needs review and a signature before submission', async ({ pa
   const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls)
   await page.goto('/')
   await page.getByText('New stream').click()
+  await page.getByText('Review in Testnet11').click()
+  const form = page.getByRole('dialog')
+  await expect(form.getByRole('alert')).toContainText('required fields')
+  await expect(form.getByRole('button', { name: 'Report a bug' })).toBeVisible()
   await page.getByRole('textbox', { name: 'Recipient', exact: true }).fill(fixture.recipient)
   await page.getByRole('textbox', { name: 'Total amount', exact: true }).fill('1.5')
   await page.getByText('Review in Testnet11').click()
@@ -325,11 +355,18 @@ test('a manual XCH fee larger than the confirmed payout shows a warning before s
   await page.locator('.money-cell').click()
   const dialog = page.getByRole('dialog')
   await dialog.getByRole('button', { name: 'Claim payment' }).click()
+  const suggested = dialog.getByRole('checkbox', { name: 'Use suggested fee' })
+  await expect(suggested).toBeChecked()
+  await suggested.uncheck()
   await dialog.getByRole('textbox', { name: /Network fee/ }).fill('10')
   await dialog.getByText('Review in Testnet11').click()
   await expect(dialog).toContainText('0.000000000001 TXCH')
   await expect(dialog).toContainText('fee is at least as much')
   await expect(dialog.getByText('Sign and submit in Sage')).toBeDisabled()
+  await page.keyboard.press('Escape')
+  await page.locator('.money-cell').click()
+  await dialog.getByRole('button', { name: 'Stop stream' }).click()
+  await expect(suggested).toBeChecked()
 })
 
 test('a missing estimate is disclosed, and editing allows a fixed fee without another lookup', async ({
@@ -346,12 +383,14 @@ test('a missing estimate is disclosed, and editing allows a fixed fee without an
   await page.getByRole('textbox', { name: 'Recipient', exact: true }).fill(fixture.recipient)
   await page.getByRole('textbox', { name: 'Total amount', exact: true }).fill('1')
   const suggested = page.getByRole('checkbox', { name: 'Use suggested fee' })
-  await expect(suggested).not.toBeChecked()
+  await expect(suggested).toBeChecked()
+  await suggested.uncheck()
   await page.getByRole('textbox', { name: /Network fee/ }).fill('123')
   await suggested.check()
   await page.getByText('Review in Testnet11').click()
   const dialog = page.getByRole('dialog')
   await expect(dialog).toContainText('estimate was unavailable')
+  await expect(dialog.getByRole('button', { name: 'Report a bug' })).toBeVisible()
   await expect(dialog).toContainText(/\([1-9][0-9]+ mojos\)/)
   await expect(dialog.getByText('Sign and submit in Sage')).toBeDisabled()
   await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -477,7 +516,7 @@ test('an imported CAT picks up Sage edits on refresh, with the full ID in detail
   await expect(dialog.locator('.box h2')).toHaveText('0.005 MYT')
   await dialog.getByRole('button', { name: 'Claim payment' }).click()
   await expect(dialog).toContainText(cat.assetId)
-  await page.getByRole('checkbox', { name: 'Use suggested fee' }).check()
+  await expect(page.getByRole('checkbox', { name: 'Use suggested fee' })).toBeChecked()
   cutoff = cat.start + 9
   await page.getByText('Review in Testnet11').click()
   await expect(dialog.getByRole('alert')).toContainText('No payment has accrued')
@@ -500,10 +539,126 @@ test('an imported CAT picks up Sage edits on refresh, with the full ID in detail
   await dialog.getByRole('checkbox').check()
   await sign.click()
   await expect(dialog.getByRole('alert')).toContainText('Wait for the next transaction block')
+  await dialog.getByRole('button', { name: 'Report a bug' }).click()
+  await expect.poll(() => page.evaluate(() => sessionStorage.externalUrl)).toBeTruthy()
+  const draft = new URL(await page.evaluate(() => sessionStorage.externalUrl))
+  expect(draft.searchParams.get('title')).toBe('[Claim payment] ASSERT_SECONDS_ABSOLUTE_FAILED')
+  expect(draft.href).not.toContain(cat.id)
+  expect(draft.href).not.toContain(cat.assetId)
+  expect(draft.searchParams.get('body')).not.toContain('Updated in Sage')
   await expect(sign).toBeDisabled()
   expect(await page.evaluate(() => (window as Window & { calls?: string[] }).calls)).toEqual([
     'wallet.get_transactions',
     'sign',
     'send',
+    'environment.open_external_url',
   ])
+})
+
+test('browser links point to Streamkeeper and prefill only safe information', async ({ page }) => {
+  await page.goto('/')
+  const footer = page.getByRole('contentinfo')
+  await expect(footer).toContainText('Streamkeeper v' + version)
+  await expect(footer.getByRole('link', { name: 'View code on GitHub' })).toHaveAttribute(
+    'href',
+    repository,
+  )
+  await expect(footer.getByRole('status')).toHaveCount(0)
+  const action = page.getByRole('navigation').getByRole('link', { name: 'Report a bug' })
+  await expect(action).toHaveAttribute('target', '_blank')
+  await expect(action).toHaveAttribute('rel', 'noopener noreferrer')
+  await page.getByRole('button', { name: 'Activity' }).click()
+  expect(new URL((await action.getAttribute('href'))!).searchParams.get('title')).toContain('Activity')
+  await page.getByRole('button', { name: 'Streams', exact: true }).click()
+  await page.getByLabel('Stream IDs or links').fill('private-wallet-input')
+  const link = page.locator('.error').getByRole('link', { name: 'Report a bug' })
+  const url = new URL((await link.getAttribute('href'))!)
+  expect(url.origin + url.pathname).toBe(repository + '/issues/new')
+  expect(url.searchParams.get('title')).toEqual('[Import streams] Invalid stream ID')
+  expect(url.href).not.toContain('private-wallet-input')
+})
+
+test('Sage asks to open links only on click, with a copyable fallback and no wallet actions', async ({
+  page,
+}) => {
+  await mockSage(page)
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls)
+  await page.goto('/')
+  const source = page.getByRole('button', { name: 'View code on GitHub' })
+  await expect(source).toBeVisible()
+  expect(await calls()).toEqual([])
+  await page.evaluate(() => {
+    sessionStorage.decline = 'yes'
+  })
+  const input = page.getByLabel('Stream IDs or links')
+  await input.fill('invalid')
+  const report = page.locator('.import-form').getByRole('button', { name: 'Report a bug' })
+  await report.click()
+  const manual = page.getByLabel('GitHub link')
+  await expect(manual).toHaveValue(/^https:\/\/github\.com\/joshpainter\/streamkeeper\/issues\/new\?/)
+  expect(await page.evaluate(() => sessionStorage.externalUrl)).toBeUndefined()
+  expect(await calls()).toEqual(['environment.open_external_url'])
+  await page.getByRole('button', { name: 'Close', exact: true }).click()
+  await expect(input).toHaveValue('invalid')
+  await page.evaluate(() => {
+    delete sessionStorage.decline
+  })
+  await source.click()
+  await expect.poll(() => page.evaluate(() => sessionStorage.externalUrl)).toBe(repository)
+  await report.click()
+  await expect.poll(() => page.evaluate(() => sessionStorage.externalUrl)).toContain('/issues/new?')
+  expect(await calls()).toEqual(['environment.open_external_url', 'environment.open_external_url'])
+  await page.evaluate(() => {
+    sessionStorage.cancelLink = 'yes'
+  })
+  await source.click()
+  await expect(manual).toHaveValue(repository)
+})
+
+test('startup errors can be reported without wallet access or leaking raw details', async ({ page }) => {
+  await mockSage(page)
+  await page.addInitScript(() => {
+    sessionStorage.startupFailure = 'Private wallet details &labels=sensitive'
+  })
+  await page.goto('/')
+  await expect(page.getByRole('alert')).toContainText('Private wallet details')
+  await page.getByRole('button', { name: 'Report a bug' }).click()
+  await expect.poll(() => page.evaluate(() => sessionStorage.externalUrl)).toContain('/issues/new?')
+  const url = new URL(await page.evaluate(() => sessionStorage.externalUrl))
+  expect(url.searchParams.get('title')).toEqual('[Startup] Unexpected error')
+  expect(url.href).not.toContain('Private')
+  expect(url.href).not.toContain('sensitive')
+})
+
+test('footer checks only the public manifest and announces newer releases while open', async ({
+  page,
+}) => {
+  await mockSage(page)
+  const checks: string[] = []
+  await page.route(publishedManifest, (route) => {
+    const req = route.request()
+    checks.push(req.method())
+    expect(req.headers().referer).toBeUndefined()
+    expect(req.postData()).toBeNull()
+    if (checks.length === 1) return route.abort()
+    return route.fulfill({
+      json: { name: 'Streamkeeper', version: checks.length === 2 ? '99.1.10' : version },
+    })
+  })
+  await page.clock.install()
+  await page.goto('/')
+  const footer = page.getByRole('contentinfo')
+  await expect(footer).toContainText('Streamkeeper v' + version)
+  const notice = footer.getByRole('status')
+  await expect.poll(() => checks.length).toBe(1)
+  await expect(notice).toHaveCount(0)
+  await page.clock.fastForward(3_601_000)
+  await expect(notice).toContainText('Update is available')
+  await expect(notice).toContainText('v99.1.10')
+  await expect(notice).toContainText('Sage')
+  await page.setViewportSize({ width: 375, height: 750 })
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375)
+  await page.clock.fastForward(3_601_000)
+  await expect(notice).toHaveCount(0)
+  expect(checks).toEqual(['GET', 'GET', 'GET'])
 })
