@@ -2,7 +2,7 @@
   "manifestVersion": 0,
   "sageVersion": { "min": "0.14.0" },
   "name": "Streamkeeper",
-  "version": "0.1.5",
+  "version": "0.1.6",
   "icon": "icon.svg",
   "entry": "index.html",
   "permissions": {

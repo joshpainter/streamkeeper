@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   ArrowUpFromLine,
@@ -27,7 +27,7 @@ import {
   type Row,
 } from './model'
 import { AssetDetails, CopyButton, date, Detail, ErrorLine, Fact, message, Modal } from './components'
-import { transactionBlock } from './coinset'
+import type { BlockTime } from './useBlockTime'
 import { mayAct, type Session } from './sage'
 import type { TokenDisplay } from './tokens'
 import type { ActionMode } from './Actions'
@@ -191,33 +191,8 @@ export function Backups({
 
 // Only an open, claimable stream needs the network clock. A fresh check
 // during transaction preparation remains authoritative.
-function useBlockTime(network: Network, enabled: boolean) {
-  const [state, setState] = useState<{ timestamp?: number; error?: string }>({})
-  useEffect(() => {
-    setState({})
-    if (!enabled) return
-    const controller = new AbortController()
-    const { signal } = controller
-    let timer: ReturnType<typeof setTimeout>
-    async function update() {
-      try {
-        const { timestamp } = await transactionBlock(network, signal)
-        if (!signal.aborted) setState({ timestamp })
-      } catch (e) {
-        if (!signal.aborted) setState({ error: message(e) })
-      }
-      if (!signal.aborted) timer = setTimeout(update, 30000)
-    }
-    void update()
-    return () => {
-      controller.abort()
-      clearTimeout(timer)
-    }
-  }, [network, enabled])
-  return enabled ? state : {}
-}
-
 interface DetailsProps {
+  block: BlockTime
   display: TokenDisplay
   row: Row
   session: Session
@@ -230,6 +205,7 @@ interface DetailsProps {
   act: (m: ActionMode) => void
 }
 export function Details({
+  block: latest,
   display,
   row,
   session: s,
@@ -249,7 +225,7 @@ export function Details({
   const canClaim = !!data && !demo && mayAct(s, data, false)
   const confirming = !!row.pending && row.pending.until > time
   const checkTime = canClaim && !row.loading && !row.error && !confirming
-  const block = useBlockTime(s.network, checkTime)
+  const block = checkTime ? latest : {}
   const cutoff = data && block.timestamp ? claimTime(data, block.timestamp, time) : undefined
   const claimable = data ? accrued(data, cutoff ?? time) : 0n
   const { name, token, balance } = display

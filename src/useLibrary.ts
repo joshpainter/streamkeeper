@@ -73,11 +73,14 @@ export function useLibrary(session: Session) {
   }, [refresh])
 
   const updateError = useStreamUpdates(session.network, rows, refresh)
-  function submitted(id: string, kind: 'create' | 'claim' | 'stop', previous?: string) {
+  function submitted(kind: 'create' | 'claim' | 'stop', streams: { id: string; previous?: string }[]) {
     const pending = { kind, until: now() + 600 }
+    const expected = new Map(streams.map(({ id, previous }) => [id, previous]))
     setRows((rows) =>
       rows.map((row) =>
-        row.id === id && row.data?.liveCoinId === previous ? { ...row, pending } : row,
+        expected.has(row.id) && row.data?.liveCoinId === expected.get(row.id)
+          ? { ...row, pending }
+          : row,
       ),
     )
   }

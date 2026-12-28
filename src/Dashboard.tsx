@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import {
   ArrowDownLeft,
   ArrowUpRight,
+  ArrowUpFromLine,
   ArrowLeftRight,
   ChevronRight,
   Eye,
@@ -46,6 +47,8 @@ import { useTokenNames } from './useTokenNames'
 import { Landscape } from './Landscape'
 import { examples } from './samples'
 import { useLibrary } from './useLibrary'
+import { useBlockTime } from './useBlockTime'
+import { availablePayments, paymentTotals, type Claim } from './claims'
 import type { Session } from './sage'
 
 const roles = {
@@ -68,7 +71,11 @@ function Hero({
   rows,
   display,
   network,
-  time,
+  payments,
+  incoming,
+  checking,
+  unavailable,
+  claimAll,
   start,
   openImport,
   tryDemo,
@@ -76,37 +83,34 @@ function Hero({
   rows: Row[]
   display: TokenDisplay
   network: Network
-  time: number
+  payments: Claim[]
+  incoming: boolean
+  checking: boolean
+  unavailable: boolean
+  claimAll?: () => void
   start: () => void
   openImport: () => void
   tryDemo: () => void
 }) {
   const [chosen, choose] = useState('')
-  const loaded = rows.flatMap((r) => (r.data && !r.error ? [r.data] : []))
-  const own = loaded.filter((s) => hasRecipient(s.role))
-  const totals = own.length ? own : loaded
-  const assets = [...new Set(totals.map((s) => s.assetId || 'base'))]
-  const asset = assets.includes(chosen) ? chosen : assets[0]
-  const included = totals.filter((s) => (s.assetId || 'base') === asset)
-  const first = included[0]
-  const count = included.length
-  const sum = included.reduce((n, s) => n + accrued(s, time), 0n)
+  const assets = paymentTotals(payments)
+  const selected = assets.find((a) => a.id === chosen) ?? assets[0]
   return (
     <section className="hero">
       <Landscape />
       <div className="hero-content">
-        {first ? (
+        {selected ? (
           <>
             <div className="hero-top">
-              {own.length ? 'Available to claim' : 'Accrued for recipients'}
+              {incoming ? 'Available to claim' : 'Accrued for recipients'}
               {assets.length > 1 && (
                 <div className="select-wrap">
                   <select
                     aria-label="Summary asset"
-                    value={asset}
+                    value={selected.id}
                     onChange={(e) => choose(e.target.value)}
                   >
-                    {assets.map((a) => (
+                    {assets.map(({ id: a }) => (
                       <option key={a} value={a}>
                         {a === 'base'
                           ? network === 'mainnet'
@@ -121,14 +125,34 @@ function Hero({
               )}
             </div>
             <h1 className="total">
-              {units(sum, scale(first))} <span>{display.token(first)}</span>
+              {units(selected.amount, scale(selected.data))} <span>{display.token(selected.data)}</span>
             </h1>
             <p>
-              {count} {own.length ? 'incoming' : 'tracked'} stream{count === 1 ? '' : 's'}{' '}
-              {first.assetId
-                ? '· ' + display.catTitle(first.assetId) + ' · ' + short(first.assetId, 7)
-                : ''}{' '}
-              · Live estimate
+              {selected.count} {incoming ? 'incoming' : 'tracked'} stream
+              {selected.count === 1 ? '' : 's'}
+              {selected.data.assetId &&
+                ' · ' +
+                  display.catTitle(selected.data.assetId) +
+                  ' · ' +
+                  short(selected.data.assetId, 7)}
+              {claimAll ? ' · Latest transaction block' : ' · Live estimate'}
+            </p>
+          </>
+        ) : incoming && rows.length ? (
+          <>
+            <h1>
+              {checking
+                ? 'Checking payments…'
+                : unavailable
+                  ? 'Payments unavailable'
+                  : 'No payments to claim'}
+            </h1>
+            <p>
+              {rows.some((r) => r.pending?.kind === 'claim')
+                ? 'Waiting for claim confirmation.'
+                : unavailable
+                  ? 'Waiting for a verified transaction block.'
+                  : 'Incoming payments appear here as they become available.'}
             </p>
           </>
         ) : (
@@ -137,8 +161,19 @@ function Hero({
             <p>Send and track XCH and CAT payments over time.</p>
           </>
         )}
-        <div className="buttons">
-          <button className="bright" onClick={start}>
+        <div className={claimAll ? 'buttons with-claim' : 'buttons'}>
+          {claimAll && (
+            <button
+              className="bright"
+              title="Claim all available payments across all assets"
+              onClick={claimAll}
+              disabled={!payments.length || checking}
+            >
+              <ArrowUpFromLine />
+              Claim all
+            </button>
+          )}
+          <button className={claimAll && payments.length ? 'glass' : 'bright'} onClick={start}>
             <Plus />
             New stream
           </button>
@@ -335,6 +370,25 @@ export function Dashboard({
   const selectedRow = rows.find((r) => r.id === selected)
   const busy = rows.some((r) => r.loading)
   const wallet = s.wallet
+  const signing = !isDemo && !!s.client && wallet?.kind === 'bls'
+  const needsBlock =
+    signing &&
+    rows.some(
+      (r) =>
+        r.data?.remaining &&
+        hasRecipient(r.data.role) &&
+        !r.loading &&
+        !r.error &&
+        (!r.pending || r.pending.until <= time),
+    )
+  const block = useBlockTime(n, needsBlock)
+  const payments = availablePayments(rows, signing ? block.timestamp : time, time, !isDemo && !wallet)
+  const selectedStreams =
+    action?.kind === 'claimAll' ? action.claims : action && action.kind !== 'create' ? [action.row] : []
+  const changed = selectedStreams.some((snapshot) => {
+    const current = rows.find((r) => r.id === snapshot.id)
+    return !current?.data || !!current.error || current.data.liveCoinId !== snapshot.data?.liveCoinId
+  })
   useEffect(() => {
     const t = setInterval(() => setTime(now()), 1000)
     return () => clearInterval(t)
@@ -479,11 +533,18 @@ export function Dashboard({
           <Ledger rows={rows} open={open} display={display} />
         ) : (
           <>
+            {!selectedRow && !action && <ErrorLine area="Claim all" error={block.error || ''} />}
             <Hero
               display={display}
               rows={rows}
               network={n}
-              time={time}
+              payments={payments}
+              incoming={signing || isDemo}
+              unavailable={!!block.error}
+              checking={busy || (needsBlock && !block.timestamp && !block.error)}
+              claimAll={
+                signing && rows.length ? () => act({ kind: 'claimAll', claims: payments }) : undefined
+              }
               start={() => act({ kind: 'create' })}
               openImport={importList}
               tryDemo={() => demo(examples(n))}
@@ -651,6 +712,7 @@ export function Dashboard({
       )}
       {selectedRow && (
         <Details
+          block={block}
           display={display}
           key={selected}
           row={selectedRow}
@@ -681,17 +743,15 @@ export function Dashboard({
             library.add([e], false)
             reset()
           }}
-          changed={
-            action.kind !== 'create' &&
-            rows.find((r) => r.id === action.row.id)?.data?.liveCoinId !== action.row.data?.liveCoinId
-          }
-          submitted={(id) =>
-            library.submitted(
-              id,
-              action.kind,
-              action.kind === 'create' ? undefined : action.row.data?.liveCoinId,
-            )
-          }
+          changed={changed}
+          submitted={(built) => {
+            if (built.kind === 'create') library.submitted('create', [{ id: built.id }])
+            else
+              library.submitted(
+                built.kind === 'stop' ? 'stop' : 'claim',
+                selectedStreams.map(({ id, data }) => ({ id, previous: data?.liveCoinId })),
+              )
+          }}
         />
       )}
       {toast && (

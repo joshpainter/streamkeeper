@@ -54,6 +54,15 @@ async function estimate(network: Network) {
   }
 }
 
+// Match the reference node's default per-transaction mempool cost limit.
+export function checkBundleCost(spends: CoinSpend[], network: Network, height?: number) {
+  const constants = network === 'mainnet' ? ConsensusConstants.mainnet() : ConsensusConstants.testnet11()
+  const cost = spendBundleCost(spends, constants, height)
+  if (cost > constants.maxBlockCostClvm() / 2n)
+    throw Error('This transaction is too large. Claim individual streams and try again.')
+  return cost
+}
+
 // Adding a fee can change inputs, change outputs, and the cost itself.
 // Rebuild until the exact bundle shown for approval covers its own cost.
 export async function withFee<T extends { spends: CoinSpend[] }>(
@@ -64,11 +73,10 @@ export async function withFee<T extends { spends: CoinSpend[] }>(
 ): Promise<T & { fee: bigint; feeSource?: FeeSource }> {
   if (choice !== 'suggested') return { ...(await build(choice)), fee: choice }
   const quote = await estimate(network)
-  const constants = network === 'mainnet' ? ConsensusConstants.mainnet() : ConsensusConstants.testnet11()
   let fee = 0n
   for (let attempt = 0; attempt < 8; attempt++) {
     const tx = await build(fee)
-    const cost = spendBundleCost(tx.spends, constants, height ?? quote.height)
+    const cost = checkBundleCost(tx.spends, network, height ?? quote.height)
     const needed = ceil(cost * quote.rate, 100n)
     if (needed <= fee) return { ...tx, fee, feeSource: quote.source }
     if (needed > maxAmount) break

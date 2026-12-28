@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { Simulator, type Coin, type CoinSpend } from 'chia-wallet-sdk-wasm'
 import { issue } from './simulator'
 import { follow, type Chain } from '../src/chain'
-import { launch, settle, walletInput, type Input } from '../src/spends'
+import { launch, settle, settleMany, walletInput, type Input } from '../src/spends'
 import { claimTime, hex, paid, parseId } from '../src/model'
 
 function simulatorChain(sim: Simulator): Chain {
@@ -117,3 +117,100 @@ for (const cat of [false, true])
         assert.equal(closed.stream.history.length, 2)
       },
     )
+
+test('one atomic claim covers XCH and CAT streams, repeated addresses, distinct addresses and cutoffs', async () => {
+  const sim = new Simulator()
+  const chain = simulatorChain(sim)
+  const receiver = sim.bls(1n)
+  const other = sim.bls(1n)
+  const payer = sim.bls(7n)
+  const extra = sim.bls(5n)
+  const streams: (Parameters<typeof settleMany>[1][number] & { id: string })[] = []
+  for (const [recipient, cat, end] of [
+    [receiver, false, 2000],
+    [receiver, true, 1500],
+    [receiver, false, 2000],
+    [other, true, 3000],
+  ] as const) {
+    const user = sim.bls(2000n)
+    const token = cat ? issue(sim, user) : undefined
+    const tx = launch([{ coin: token?.coin ?? user.coin, pk: user.pk, cat: token }], {
+      network: 'testnet11',
+      recipient: recipient.puzzleHash,
+      assetId: token?.info.assetId,
+      start: 1000,
+      end,
+      amount: 1000n,
+      fee: 0n,
+    })
+    sim.spendCoins(tx.spends, [user.sk])
+    const { live, stream } = await follow(tx.id, chain)
+    streams.push({
+      id: tx.id,
+      authority: recipient.pk,
+      live: live!,
+      time: claimTime(stream, 1600, 1700),
+    })
+  }
+  sim.setNextTimestamp(1600n)
+  sim.passTime(1n)
+  const inputs = [payer, extra]
+  assert.throws(() => settleMany(inputs, [], 0n), /selection/)
+  assert.throws(() => settleMany(inputs, [streams[0], streams[0]], 0n), /Duplicate/)
+  assert.throws(
+    () => settleMany(inputs, [streams[0], { ...streams[1], authority: other.pk }], 0n),
+    /cannot authorize/,
+  )
+  const spends = settleMany(inputs, streams, 10n)
+  assert.equal(spends.length, 8)
+  assert.equal(spends.filter((s) => s.coin.amount === 0n).length, 2)
+  const keys = [payer.sk, extra.sk, receiver.sk, other.sk]
+  assert.throws(() => sim.spendCoins(spends.slice(0, -1), keys))
+  sim.spendCoins(spends, keys)
+  const states = await Promise.all(streams.map(({ id }) => follow(id, chain)))
+  assert.deepEqual(
+    states.map(({ stream }) => paid(stream)),
+    [600n, 1000n, 600n, 300n],
+  )
+  assert.deepEqual(
+    states.map(({ stream }) => stream.remaining),
+    [400n, 0n, 400n, 700n],
+  )
+  assert.deepEqual(
+    states.map(({ stream }) => stream.last),
+    [1600, 1500, 1600, 1600],
+  )
+})
+
+test('two streams of the same CAT pay the same recipient in one bundle with no fee', async () => {
+  const sim = new Simulator()
+  const chain = simulatorChain(sim)
+  const sender = sim.bls(3000n)
+  const recipient = sim.bls(5n)
+  const token = issue(sim, sender)
+  const streams = []
+  for (const cat of [token, token.child(sender.puzzleHash, 2000n)]) {
+    const { id, spends } = launch([{ coin: cat.coin, pk: sender.pk, cat }], {
+      network: 'testnet11',
+      recipient: recipient.puzzleHash,
+      assetId: token.info.assetId,
+      start: 1000,
+      end: 2000,
+      amount: 1000n,
+      fee: 0n,
+    })
+    sim.spendCoins(spends, [sender.sk])
+    const { live } = await follow(id, chain)
+    streams.push({ id, live: live!, authority: recipient.pk, time: 1500 })
+  }
+  sim.setNextTimestamp(1500n)
+  sim.passTime(1n)
+  const batch = settleMany([recipient], streams, 0n)
+  assert.equal(batch.length, 4)
+  sim.spendCoins(batch, [recipient.sk])
+  for (const { id } of streams) {
+    const { stream } = await follow(id, chain)
+    assert.equal(stream.remaining, 500n)
+    assert.equal(stream.assetId, hex(token.info.assetId))
+  }
+})

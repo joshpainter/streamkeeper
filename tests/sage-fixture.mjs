@@ -25,8 +25,7 @@ const fixture = {
   },
 }
 // The simulated stream earns its first mojo ten seconds after launch.
-function sample(cat) {
-  const start = 1_800_000_000
+function sample(cat, start = 1_800_000_000) {
   const sender = sim.bls(25000n)
   const token = cat ? issue(sim, sender) : undefined
   const assetId = token?.info.assetId
@@ -41,7 +40,7 @@ function sample(cat) {
     fee: 0n,
   })
   // Snapshot the simulator CAT before its launch to exercise the New stream picker.
-  if (token) {
+  if (token && !fixture.catInput) {
     const proof = token.lineageProof
     fixture.catInput = {
       coin: coinJSON(token.coin),
@@ -118,4 +117,5 @@ function lifecycle() {
 }
 const stream = sample(false)
 const cat = sample(true)
-process.stdout.write(JSON.stringify({ ...fixture, stream, cat, changes: lifecycle() }))
+const delayed = sample(true, cat.start + 50)
+process.stdout.write(JSON.stringify({ ...fixture, stream, cat, delayed, changes: lifecycle() }))

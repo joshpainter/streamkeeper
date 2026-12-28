@@ -1,5 +1,5 @@
 import { expect, test, type Page } from '@playwright/test'
-import { encode, streamId } from '../src/model'
+import { encode, hex, parseId, streamId } from '../src/model'
 import { publishedManifest, repository, version } from '../src/project'
 import { execFileSync } from 'node:child_process'
 import { readFile } from 'node:fs/promises'
@@ -246,7 +246,8 @@ async function mockSage(page: Page, network = 'testnet11') {
               return [catInput]
             },
             getDerivations: async () => ({ total: 1, derivations: [sender] }),
-            signCoinSpends: async () => {
+            signCoinSpends: async (request: unknown) => {
+              Object.assign(window, { signedRequest: request })
               calls.push('sign')
               if (!approved && !sessionStorage.rejectTime && !sessionStorage.simulateSuccess) {
                 approved = true
@@ -254,7 +255,8 @@ async function mockSage(page: Page, network = 'testnet11') {
               }
               return 'simulated'
             },
-            sendTransaction: async () => {
+            sendTransaction: async (request: unknown) => {
+              Object.assign(window, { sentRequest: request })
               calls.push('send')
               if (sessionStorage.rejectTime)
                 return { status: 3, error: 'ASSERT_SECONDS_ABSOLUTE_FAILED' }
@@ -405,10 +407,13 @@ test('claim waits for an actual transaction block and disables after a failed re
   const dialog = page.getByRole('dialog')
   const claim = dialog.getByRole('button', { name: 'Claim payment', exact: true })
   await expect(dialog.getByRole('alert')).toContainText('not synced')
+  await expect(page.locator('.hero .total')).toHaveCount(0)
+  await expect(page.locator('.hero button').first()).toBeDisabled()
   await expect(claim).toBeDisabled()
   synced = true
   await page.clock.fastForward(31_000)
   await expect(dialog.locator('.box h2')).toHaveText('0 TXCH')
+  await expect(page.locator('.hero .total')).toHaveCount(0)
   await expect(dialog).toContainText('Waiting for a transaction block')
   await expect(claim).toBeDisabled()
   blockTime = stream.start + 10
@@ -416,6 +421,7 @@ test('claim waits for an actual transaction block and disables after a failed re
   await expect(claim).toBeEnabled()
   await expect(claim).toHaveCSS('background-color', 'rgb(0, 110, 91)')
   await expect(dialog.locator('.box h2')).toHaveText('0.000000000001 TXCH')
+  await expect(page.locator('.hero .total')).toHaveText('0.000000000001 TXCH')
   fail = true
   await dialog.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('503')
@@ -1019,6 +1025,148 @@ test('automatic checks retry outages, pause when hidden, and invalidate a stale 
   await page.clock.fastForward(65_000)
   expect(chain.records).toHaveLength(count)
   await visibility(false)
+  await expect(dialog.getByRole('alert')).toContainText('Stream changed')
+  await expect(sign).toBeDisabled()
+  expect(await calls()).toEqual([])
+})
+
+async function mixedPayments(page: Page) {
+  const { stream, cat, delayed, input } = await mockSage(page)
+  const coins = [stream, cat, delayed]
+  const rpc = { cutoff: stream.start + 50, spent: '', estimates: 0, checked: [] as string[][] }
+  const name = (id: string) => '0x' + hex(parseId(id).hash)
+  await page.clock.install({ time: new Date((stream.start + 90) * 1000) })
+  await page.route('https://*.coinset.org/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    const request = route.request().postDataJSON()
+    if (path === '/get_blockchain_state') return route.fulfill({ json: state(rpc.cutoff) })
+    if (path === '/get_coin_records_by_names') {
+      rpc.checked.push(request.names)
+      const coin_records = coins
+        .filter((c) => request.names.includes(name(c.id)))
+        .reverse()
+        .map((c) => ({
+          ...c.record,
+          spent_block_index: rpc.spent === c.id ? 121 : 0,
+        }))
+      return route.fulfill({ json: { success: true, coin_records } })
+    }
+    if (path === '/get_puzzle_and_solution') {
+      const parent = coins.find((c) => request.coin_id === '0x' + c.record.coin.parent_coin_info)
+      if (parent) return route.fulfill({ json: { success: true, coin_solution: parent.spend } })
+    }
+    if (path === '/get_fee_estimate') {
+      rpc.estimates++
+      return route.fulfill({
+        json: {
+          success: true,
+          full_node_synced: true,
+          target_times: [60, 300, 3600],
+          estimates: [500000000, 300000000, 250000000],
+        },
+      })
+    }
+    return route.fulfill({ status: 503 })
+  })
+  await page.goto('/')
+  await page.evaluate(() => {
+    sessionStorage.simulateSuccess = 'yes'
+  })
+  await page.getByLabel('Stream IDs or links').fill(coins.map((c) => c.id).join('\n'))
+  await page.getByRole('button', { name: 'Import streams', exact: true }).click()
+  const claim = page.getByRole('button', { name: 'Claim all', exact: true })
+  await expect(claim).toBeEnabled()
+  const calls = () => page.evaluate(() => (window as Window & { calls?: string[] }).calls)
+  const dialog = page.getByRole('dialog')
+  const sign = dialog.getByRole('button', { name: 'Sign and submit in Sage' })
+  return { stream, cat, delayed, input, rpc, name, claim, calls, dialog, sign }
+}
+
+test('Claim all combines available XCH and CAT payments with one fee and one Sage signing request', async ({
+  page,
+}) => {
+  const { stream, cat, delayed, input, rpc, name, claim, calls, dialog, sign } =
+    await mixedPayments(page)
+  const assets = page.getByLabel('Summary asset')
+  await expect(assets.locator('option')).toHaveCount(2)
+  expect(
+    await assets
+      .locator('option')
+      .evaluateAll((nodes) => nodes.map((n) => (n as HTMLOptionElement).value)),
+  ).toEqual(['base', cat.assetId])
+  await assets.selectOption(cat.assetId)
+  await expect(page.locator('.hero .total')).toHaveText('0.005 CAT')
+  await page.getByRole('button', { name: 'Closed', exact: true }).click()
+  await expect(page.locator('.stream-row')).toHaveCount(0)
+  await claim.click()
+  await expect(dialog).toContainText('2 payments')
+  await expect(dialog).toContainText('0.000000000005 TXCH')
+  await expect(dialog).toContainText('0.005 CAT')
+  await expect(dialog.getByLabel('Use suggested fee')).toBeChecked()
+  rpc.cutoff = stream.start + 59
+  await dialog.getByText('Review in Testnet11').click()
+  await expect(dialog.locator('.claim-items details')).toHaveCount(2)
+  await expect(dialog.getByText('Network fee', { exact: true })).toHaveCount(1)
+  await expect(dialog).toContainText('Suggested fee based on Coinset')
+  await expect(dialog).toContainText('fee is at least as much')
+  await expect(sign).toBeDisabled()
+  await dialog.locator('.claim-items summary').last().click()
+  await expect(dialog.locator('details[open]')).toContainText(cat.assetId)
+  await expect(dialog.locator('details[open]')).toContainText(cat.id)
+  await expect(dialog.locator('details[open]')).toContainText('Paid through')
+  await expect(dialog).not.toContainText(delayed.assetId)
+  expect(await calls()).toEqual([])
+  await dialog.getByLabel(/I checked/).check()
+  await sign.click()
+  await expect(dialog).toContainText('2 payments submitted in one transaction')
+  expect(await calls()).toEqual(['sign', 'send'])
+  expect(rpc.estimates).toBe(1)
+  expect(rpc.checked.at(-1)).toEqual([name(stream.id), name(cat.id)])
+  const { signed, sent } = await page.evaluate(() => {
+    const w = window as unknown as {
+      signedRequest: { partialSign: boolean; coinSpends: { coin: { amount: string } }[] }
+      sentRequest: unknown
+    }
+    return { signed: w.signedRequest, sent: w.sentRequest }
+  })
+  expect(signed.partialSign).toBe(false)
+  expect(signed.coinSpends).toHaveLength(4)
+  expect(signed.coinSpends.map((s) => s.coin)).toEqual(
+    expect.arrayContaining([input.coin, stream.record.coin, cat.record.coin]),
+  )
+  expect(signed.coinSpends.filter((s) => s.coin.amount === '0')).toHaveLength(1)
+  expect(sent).toEqual({
+    spendBundle: { coin_spends: signed.coinSpends, aggregated_signature: 'simulated' },
+  })
+  await dialog.getByRole('button', { name: 'Done' }).click()
+  await page.getByRole('button', { name: 'All', exact: true }).click()
+  await expect(page.locator('.stream-row').filter({ hasText: 'Claim pending' })).toHaveCount(2)
+  await expect(claim).toBeDisabled()
+  await expect(assets).toHaveCount(0)
+  rpc.cutoff = stream.start + 60
+  await page.clock.fastForward(31_000)
+  await expect(claim).toBeEnabled()
+  await expect(page.locator('.hero .total')).toHaveText('0.001 CAT')
+  await expect(page.locator('.hero p')).toContainText(delayed.assetId.slice(0, 7))
+  await expect(assets).toHaveCount(0)
+  expect(await calls()).toEqual(['sign', 'send'])
+})
+
+test('Claim all rechecks every payment before signing and refuses a stale bundle', async ({ page }) => {
+  const { cat, rpc, claim, calls, dialog, sign } = await mixedPayments(page)
+  await page.setViewportSize({ width: 375, height: 800 })
+  await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375)
+  await claim.click()
+  await dialog.getByLabel('Use suggested fee').uncheck()
+  await dialog.getByRole('textbox', { name: /Network fee/ }).fill('1')
+  await dialog.getByText('Review in Testnet11').click()
+  await expect(dialog).toContainText('(1 mojo)')
+  expect(rpc.estimates).toBe(0)
+  await dialog.locator('summary').last().click()
+  expect(await dialog.evaluate((d) => d.scrollWidth <= d.clientWidth)).toBe(true)
+  await dialog.getByLabel(/I checked/).check()
+  rpc.spent = cat.id
+  await sign.click()
   await expect(dialog.getByRole('alert')).toContainText('Stream changed')
   await expect(sign).toBeDisabled()
   expect(await calls()).toEqual([])

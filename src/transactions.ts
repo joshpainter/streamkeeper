@@ -1,9 +1,21 @@
 import { PublicKey, standardPuzzleHash, type CoinSpend } from 'chia-wallet-sdk-wasm'
-import { accrued, addressHash, bytes, claimTime, hex, now, parseId, short, type Stream } from './model'
-import { follow } from './chain'
+import {
+  accrued,
+  addressHash,
+  bytes,
+  claimTime,
+  hasRecipient,
+  hex,
+  now,
+  parseId,
+  short,
+  type Stream,
+} from './model'
+import { changedStreams, follow } from './chain'
+import { StreamChanged, type Claim } from './claims'
 import { transactionBlock } from './coinset'
-import { withFee, type FeeChoice, type FeeSource } from './fees'
-import { launch, settle, toWallet, walletInput, type Input, type Launch } from './spends'
+import { checkBundleCost, withFee, type FeeChoice, type FeeSource } from './fees'
+import { launch, settle, settleMany, toWallet, walletInput, type Input, type Launch } from './spends'
 import { addressFor, request, requireSession, type Session } from './sage'
 
 async function funding(s: Session, target: bigint, assetId?: Uint8Array) {
@@ -47,24 +59,36 @@ async function funding(s: Session, target: bigint, assetId?: Uint8Array) {
   return inputs
 }
 
-async function authorityKey(s: Session, inputs: Input[], target: Uint8Array) {
-  const match = (pk: PublicKey) => hex(standardPuzzleHash(pk)) === hex(target)
-  const present = inputs.find((i) => match(i.pk))
-  if (present) return present.pk
-  const client = await request(s, ['wallet.get_derivations'])
-  for (const hardened of [false, true]) {
-    for (let offset = 0; offset < 50000; offset += 250) {
-      const { derivations, total } = await client.wallet.getDerivations({ hardened, offset, limit: 250 })
-      const record = derivations.find((d) => d.address === addressFor(s, target))
-      if (record) {
-        const key = PublicKey.fromBytes(bytes(record.public_key, 48))
-        if (match(key)) return key
-        throw Error('Signing address mismatch.')
+// Resolve each address once, even across multiple assets or fee rebuilds.
+async function authorityKeys(s: Session, inputs: Input[], targets: Uint8Array[]) {
+  const keys = new Map(inputs.map(({ pk }) => [hex(standardPuzzleHash(pk)), pk]))
+  const missing = new Map(
+    targets.filter((ph) => !keys.has(hex(ph))).map((ph) => [addressFor(s, ph), hex(ph)]),
+  )
+  if (missing.size) {
+    const client = await request(s, ['wallet.get_derivations'])
+    for (const hardened of [false, true]) {
+      if (!missing.size) break
+      for (let offset = 0; offset < 50000; offset += 250) {
+        const { derivations, total } = await client.wallet.getDerivations({
+          hardened,
+          offset,
+          limit: 250,
+        })
+        for (const record of derivations) {
+          const target = missing.get(record.address)
+          if (!target) continue
+          const key = PublicKey.fromBytes(bytes(record.public_key, 48))
+          if (hex(standardPuzzleHash(key)) !== target) throw Error('Signing address mismatch.')
+          keys.set(target, key)
+          missing.delete(record.address)
+        }
+        if (!missing.size || offset + derivations.length >= total || !derivations.length) break
       }
-      if (offset + derivations.length >= total || !derivations.length) break
     }
   }
-  throw Error('This wallet does not control the required address.')
+  if (missing.size) throw Error('This wallet does not control a required address.')
+  return targets.map((ph) => keys.get(hex(ph))!)
 }
 
 // Keep the same coins during fee estimation unless the new amount requires more.
@@ -76,24 +100,31 @@ function baseFunding(s: Session) {
   }
 }
 
-export interface Prepared {
-  id: string
+interface Transaction {
   spends: CoinSpend[]
   expires: number
+  fee: bigint
+  feeSource?: FeeSource
+}
+interface Single extends Transaction {
+  id: string
   clawback?: string
   kind: 'create' | 'claim' | 'stop'
   time: number
   payout: bigint
   returned: bigint
-  fee: bigint
-  feeSource?: FeeSource
 }
+interface Combined extends Transaction {
+  kind: 'claimAll'
+  claims: Claim[]
+}
+export type Prepared = Single | Combined
 
 export async function prepareLaunch(
   s: Session,
   plan: Omit<Launch, 'clawback' | 'fee'> & { fee: FeeChoice },
   cancelable: boolean,
-): Promise<Prepared> {
+): Promise<Single> {
   if (plan.network !== s.network) throw Error('Wrong wallet network.')
   const cats = plan.assetId ? await funding(s, plan.amount, plan.assetId) : []
   const base = baseFunding(s)
@@ -119,17 +150,12 @@ export async function prepareLaunch(
   }
 }
 
-export async function preparePayment(
-  s: Session,
-  id: string,
-  shown: Stream,
-  stop: boolean,
-  fee: FeeChoice,
-): Promise<Prepared> {
+async function verifyStream(s: Session, id: string, shown: Stream) {
   if (parseId(id).network !== s.network) throw Error('Wrong network.')
   const { stream, live } = await follow(id)
   if (
     !live ||
+    stream.liveCoinId !== shown.liveCoinId ||
     stream.last !== shown.last ||
     stream.end !== shown.end ||
     stream.remaining !== shown.remaining ||
@@ -137,7 +163,18 @@ export async function preparePayment(
     stream.clawback !== shown.clawback ||
     stream.assetId !== shown.assetId
   )
-    throw Error('Stream changed. Refresh before continuing.')
+    throw new StreamChanged()
+  return { stream, live }
+}
+
+export async function preparePayment(
+  s: Session,
+  id: string,
+  shown: Stream,
+  stop: boolean,
+  fee: FeeChoice,
+): Promise<Single> {
+  const { stream, live } = await verifyStream(s, id, shown)
   // A claim needs a time already reached by the network, whereas a clawback
   // has an upper time bound that must still be in the future when confirmed.
   const block = stop ? undefined : await transactionBlock(s.network)
@@ -155,7 +192,7 @@ export async function preparePayment(
     fee,
     async (amount) => {
       const inputs = await base(amount || 1n)
-      key ??= await authorityKey(s, inputs, authority)
+      key ??= (await authorityKeys(s, inputs, [authority]))[0]
       return { spends: settle(inputs, key, live, time, stop, amount) }
     },
     block?.height,
@@ -172,13 +209,72 @@ export async function preparePayment(
   }
 }
 
+export async function prepareClaims(s: Session, selection: Claim[], fee: FeeChoice): Promise<Combined> {
+  if (!selection.length) throw Error('No payments available to claim.')
+  if (new Set(selection.map((c) => c.id)).size !== selection.length) throw Error('Duplicate stream.')
+  // Rebuild each verified stream without overwhelming Coinset. A failure
+  // invalidates the entire selection, never silently drops one payment.
+  const verified: Awaited<ReturnType<typeof verifyStream>>[] = []
+  for (let i = 0; i < selection.length; i += 3) {
+    verified.push(
+      ...(await Promise.all(
+        selection.slice(i, i + 3).map(({ id, data }) => {
+          if (!hasRecipient(data.role)) throw Error('This stream is not incoming.')
+          return verifyStream(s, id, data)
+        }),
+      )),
+    )
+  }
+  const block = await transactionBlock(s.network)
+  const clock = now()
+  const claims = verified.map(({ stream, live }, i) => {
+    const time = claimTime(stream, block.timestamp, clock)
+    const payout = accrued(stream, time)
+    if (payout <= 0n || payout !== live.info.amountToBePaid(stream.remaining, BigInt(time)))
+      throw Error('No payment has accrued for one of the selected streams. Refresh before claiming.')
+    return { ...selection[i], time, payout }
+  })
+  const base = baseFunding(s)
+  let keys: PublicKey[] | undefined
+  const built = await withFee(
+    s.network,
+    fee,
+    async (amount) => {
+      const inputs = await base(amount || 1n)
+      keys ??= await authorityKeys(
+        s,
+        inputs,
+        verified.map(({ live }) => live.info.recipient),
+      )
+      const items = verified.map(({ live }, i) => ({ live, time: claims[i].time, authority: keys![i] }))
+      return { spends: settleMany(inputs, items, amount) }
+    },
+    block.height,
+  )
+  if (fee !== 'suggested') checkBundleCost(built.spends, s.network, block.height)
+  return { ...built, kind: 'claimAll', claims, expires: now() + 480 }
+}
+
 export async function submit(s: Session, built: Prepared, beforeBroadcast: () => void) {
-  if (parseId(built.id).network !== s.network) throw Error('Wrong network.')
+  const ids = built.kind === 'claimAll' ? built.claims.map((c) => c.id) : [built.id]
+  if (!ids.length || ids.some((id) => parseId(id).network !== s.network)) throw Error('Wrong network.')
   function checkTime() {
     if (now() >= built.expires) throw Error('Review expired. Rebuild the transaction.')
   }
   checkTime()
   const client = await request(s, ['wallet.sign_coin_spends', 'wallet.send_transaction'])
+  if (built.kind === 'claimAll') {
+    // A claim from another wallet can invalidate the review while it is open.
+    for (let i = 0; i < built.claims.length; i += 50) {
+      const changed = await changedStreams(
+        s.network,
+        built.claims.slice(i, i + 50),
+        AbortSignal.timeout(18000),
+      )
+      if (changed.length) throw new StreamChanged()
+    }
+    await requireSession(s)
+  }
   checkTime()
   const coinSpends = built.spends.map(toWallet)
   const signature = await client.wallet.signCoinSpends({ coinSpends, partialSign: false })
@@ -191,7 +287,10 @@ export async function submit(s: Session, built: Prepared, beforeBroadcast: () =>
   })
   if (error || ![1, 2].includes(status))
     throw Error(
-      error || 'Submission unconfirmed for ' + short(built.id) + '. Check Sage before trying again.',
+      error ||
+        (built.kind === 'claimAll'
+          ? 'Submission unconfirmed. Check Sage before trying again.'
+          : 'Submission unconfirmed for ' + short(built.id) + '. Check Sage before trying again.'),
     )
   return status
 }

@@ -14,6 +14,7 @@ export type ReportArea =
   | 'Stream details'
   | 'New stream'
   | 'Claim payment'
+  | 'Claim all'
   | 'Stop stream'
   | 'Network fee'
   | 'Sage token names'

@@ -12,6 +12,7 @@ import {
   catPuzzleHash,
   standardPuzzleHash,
   type CoinSpend,
+  type Program,
   type StreamedAsset,
 } from 'chia-wallet-sdk-wasm'
 import type { WalletSpendableAssetCoin, WalletSignCoinSpend } from 'sage-app-sdk'
@@ -114,8 +115,12 @@ export function launch(inputs: Input[], plan: Launch) {
   return { spends: ctx.coinSpends(), id: streamId(plan.network, eve.coinId()) }
 }
 
-// A zero-value ephemeral coin lets the receiving address authorize a claim even
-// when all the wallet's spendable XCH is held at other derivations.
+interface Settlement {
+  authority: PublicKey
+  live: StreamedAsset
+  time: number
+}
+
 export function settle(
   inputs: Input[],
   authority: PublicKey,
@@ -124,39 +129,61 @@ export function settle(
   stop: boolean,
   fee: bigint,
 ) {
+  return settleMany(inputs, [{ authority, live, time }], fee, stop)
+}
+
+// For each recipient create one ephemeral authorization coin and send one
+// CHIP-0041 message per stream. Two coins with the same parent, puzzle and
+// amount would be duplicate outputs, even for different stream assets.
+export function settleMany(inputs: Input[], items: Settlement[], fee: bigint, stop = false) {
   validate(inputs, fee)
-  const ph = stop ? live.info.clawbackPh : live.info.recipient
-  if (!ph || hex(standardPuzzleHash(authority)) !== hex(ph))
-    throw Error('This wallet cannot authorize that action.')
-  const at = BigInt(time)
-  if (at > live.info.endTime || at < live.info.lastPaymentTime)
-    throw Error('Payment time outside this stream.')
-  const payout = live.info.amountToBePaid(live.coin.amount, at)
-  if (!stop && !payout) throw Error('Nothing available yet.')
-  if (stop && payout >= live.coin.amount) throw Error('No future payments left to stop.')
+  if (!items.length || (stop && items.length !== 1)) throw Error('Invalid stream selection.')
   const total = inputs.reduce((s, i) => s + i.coin.amount, 0n)
   if (inputs.some((i) => i.cat) || total < fee || total - fee > maxAmount)
     throw Error('Invalid XCH funding.')
   const ctx = new Clvm()
-  const auth = new Coin(inputs[0].coin.coinId(), ph, 0n)
+  const seen = new Set(inputs.map((i) => hex(i.coin.coinId())))
+  const groups = new Map<string, { coin: Coin; key: PublicKey; messages: Program[] }>()
+  for (const { authority, live, time } of items) {
+    const id = hex(live.coin.coinId())
+    if (seen.has(id)) throw Error('Duplicate stream coin. Refresh before claiming.')
+    seen.add(id)
+    const ph = stop ? live.info.clawbackPh : live.info.recipient
+    if (!ph || hex(standardPuzzleHash(authority)) !== hex(ph))
+      throw Error('This wallet cannot authorize that action.')
+    const at = BigInt(time)
+    if (at > live.info.endTime || at < live.info.lastPaymentTime)
+      throw Error('Payment time outside this stream.')
+    const payout = live.info.amountToBePaid(live.coin.amount, at)
+    if (!stop && !payout) throw Error('Nothing available yet.')
+    if (stop && payout >= live.coin.amount) throw Error('No future payments left to stop.')
+    const address = hex(ph)
+    let group = groups.get(address)
+    if (!group) {
+      group = { coin: new Coin(inputs[0].coin.coinId(), ph, 0n), key: authority, messages: [] }
+      groups.set(address, group)
+    }
+    group.messages.push(ctx.sendMessage(23, ctx.int(at).toAtom()!, [ctx.atom(live.coin.coinId())]))
+  }
+
+  // The first funding spend requires every authorization. Chain any extra
+  // funding coins together so the fee and all claims settle atomically.
   inputs.forEach((i, n) => {
-    const conditions = [ctx.assertConcurrentSpend(inputs[n + 1]?.coin.coinId() ?? auth.coinId())]
+    const conditions = []
+    if (inputs.length > 1)
+      conditions.push(ctx.assertConcurrentSpend(inputs[(n + 1) % inputs.length].coin.coinId()))
     if (n === 0) {
-      conditions.push(ctx.createCoin(ph, 0n))
+      for (const { coin } of groups.values()) {
+        conditions.push(ctx.createCoin(coin.puzzleHash, 0n), ctx.assertConcurrentSpend(coin.coinId()))
+      }
       if (fee) conditions.push(ctx.reserveFee(fee))
       if (total > fee) conditions.push(ctx.createCoin(i.coin.puzzleHash, total - fee))
     }
     ctx.spendStandardCoin(i.coin, i.pk, ctx.delegatedSpend(conditions))
   })
-  ctx.spendStandardCoin(
-    auth,
-    authority,
-    ctx.delegatedSpend([
-      ctx.assertEphemeral(),
-      ctx.sendMessage(23, ctx.int(at).toAtom()!, [ctx.atom(live.coin.coinId())]),
-    ]),
-  )
-  ctx.spendStreamedAsset(live, at, stop)
+  for (const { coin, key, messages } of groups.values())
+    ctx.spendStandardCoin(coin, key, ctx.delegatedSpend([ctx.assertEphemeral(), ...messages]))
+  for (const { live, time } of items) ctx.spendStreamedAsset(live, BigInt(time), stop)
   return ctx.coinSpends()
 }
 export function toWallet(s: CoinSpend): WalletSignCoinSpend {

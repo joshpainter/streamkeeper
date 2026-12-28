@@ -241,7 +241,7 @@ nav,
   color: #0b3937;
   background: #96efd1;
 }
-.bright:hover {
+.bright:not(:disabled):hover {
   background: #bcf9e5;
 }
 .glass {
@@ -461,6 +461,8 @@ footer {
   margin-top: 10px;
 }
 .hero .buttons {
+  max-width: 100%;
+  flex-wrap: wrap;
   margin-top: 25px;
 }
 .hero-top {
@@ -1004,6 +1006,48 @@ main > .error {
   margin-top: 4px;
   color: var(--sk-secondary);
 }
+.claim-totals .fact span,
+.claim-items summary span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.claim-totals small,
+.claim-items small {
+  display: block;
+  font-weight: 450;
+  font-size: 12px;
+  color: var(--sk-secondary);
+}
+.claim-items details {
+  border-bottom: 1px solid var(--sk-line);
+}
+.claim-items summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding-block: 11px;
+  cursor: pointer;
+  font-size: 14px;
+}
+.claim-items summary::before {
+  content: '›';
+  font-size: 21px;
+  color: var(--sk-tone);
+}
+.claim-items details[open] summary::before {
+  transform: rotate(90deg);
+}
+.claim-items summary strong {
+  max-width: 50%;
+  overflow-wrap: anywhere;
+  text-align: right;
+  color: var(--sk-tone);
+}
+.claim-items .stack {
+  padding: 6px 0 16px;
+  font-size: 14px;
+}
 .history {
   max-height: 210px;
   overflow: auto;
@@ -1378,5 +1422,25 @@ main > .error {
   }
   .toolbar {
     flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 440px) {
+  .hero .with-claim {
+    width: 100%;
+    gap: 6px;
+  }
+  .with-claim button {
+    padding-inline: 6px;
+    flex: auto;
+    white-space: nowrap;
+  }
+  .with-claim button:not(:first-child) svg {
+    display: none;
+  }
+}
+@media (max-width: 359px) {
+  .with-claim button svg {
+    display: none;
   }
 }

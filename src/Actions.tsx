@@ -30,8 +30,11 @@ import { useWalletCats } from './useWalletCats'
 import { AssetDetails, date, Detail, ErrorLine, Fact, message, Modal } from './components'
 import type { Session } from './sage'
 import type { Prepared } from './transactions'
+import { ClaimBreakdown } from './ClaimBreakdown'
+import { StreamChanged, type Claim } from './claims'
 
-export type ActionMode = { kind: 'create' } | { kind: 'claim' | 'stop'; row: Row }
+export type ActionMode =
+  { kind: 'create' } | { kind: 'claim' | 'stop'; row: Row } | { kind: 'claimAll'; claims: Claim[] }
 function local(seconds: number) {
   const dt = new Date(seconds * 1000)
   return new Date(dt.getTime() - dt.getTimezoneOffset() * 60000).toISOString().slice(0, 16)
@@ -75,7 +78,7 @@ interface Props {
   close: () => void
   save: (e: Entry) => void
   changed: boolean
-  submitted: (id: string) => void
+  submitted: (built: Prepared) => void
 }
 export function Actions({
   mode,
@@ -84,12 +87,12 @@ export function Actions({
   session: s,
   close,
   save,
-  changed,
+  changed: updated,
   submitted,
 }: Props) {
   const { network } = s
   const symbol = currency(network)
-  const row = mode.kind === 'create' ? undefined : mode.row
+  const row = 'row' in mode ? mode.row : undefined
   const data = row?.data
   const stop = mode.kind === 'stop'
   const enabled = !!s.client && s.wallet?.kind === 'bls'
@@ -113,14 +116,29 @@ export function Actions({
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState(false)
   const [failure, setError] = useState('')
+  const [stale, setStale] = useState(false)
+  const changed = updated || stale
   const [attempted, setAttempted] = useState(false)
   const error =
     changed && !attempted
-      ? 'Stream changed. Close this window and open the updated stream before continuing.'
+      ? 'Stream changed. Close this window and refresh your streams before continuing.'
       : failure
   const [confirm, setConfirm] = useState(false)
   const precision = data ? scale(data) : cat ? 3 : 12
-  const title = mode.kind === 'create' ? 'New stream' : stop ? 'Stop stream' : 'Claim payment'
+  const title =
+    mode.kind === 'create'
+      ? 'New stream'
+      : mode.kind === 'claimAll'
+        ? 'Claim all'
+        : stop
+          ? 'Stop stream'
+          : 'Claim payment'
+  const basePayout =
+    built?.kind === 'claimAll'
+      ? built.claims.reduce((total, c) => (c.data.assetId ? total : total + c.payout), 0n)
+      : built?.kind === 'claim' && !data?.assetId
+        ? built.payout
+        : 0n
   const previewStart = scheduled ? Date.parse(start) / 1000 : now()
   const to = Date.parse(end) / 1000
   const selectedAsset = data?.assetId ?? (cat ? asset.trim() : undefined)
@@ -155,10 +173,13 @@ export function Actions({
           fee: networkFee,
         }
         setBuilt(await tx.prepareLaunch(s, plan, cancelable))
+      } else if (mode.kind === 'claimAll') {
+        setBuilt(await tx.prepareClaims(s, mode.claims, networkFee))
       } else {
         setBuilt(await tx.preparePayment(s, mode.row.id, mode.row.data!, stop, networkFee))
       }
     } catch (e) {
+      if (e instanceof StreamChanged) setStale(true)
       setError(message(e))
     } finally {
       setBusy('')
@@ -176,10 +197,12 @@ export function Actions({
         setAttempted(true)
       })
       setResult(true)
-      submitted(built.id)
+      submitted(built)
     } catch (e) {
+      if (e instanceof StreamChanged) setStale(true)
       const early =
-        built.kind === 'claim' && /assert_?seconds_?absolute_?failed/i.test(formatSageError(e))
+        (built.kind === 'claim' || built.kind === 'claimAll') &&
+        /assert_?seconds_?absolute_?failed/i.test(formatSageError(e))
       setError(
         early
           ? 'The receiving node has not reached the claim time yet. Wait for the next transaction block, then refresh the stream and review a new claim.'
@@ -204,7 +227,14 @@ export function Actions({
             Streamkeeper will check for confirmation automatically while the app is open. You can close
             this dialog.
           </div>
-          <Detail title="Stream ID" value={built.id} />
+          {built.kind === 'claimAll' ? (
+            <p>
+              {built.claims.length} payment{built.claims.length === 1 ? '' : 's'} submitted in one
+              transaction.
+            </p>
+          ) : (
+            <Detail title="Stream ID" value={built.id} />
+          )}
           <button className="primary" onClick={close}>
             Done
           </button>
@@ -214,23 +244,30 @@ export function Actions({
           <div className="box">
             <Fact label="Action">{title}</Fact>
             <Fact label="Network">{networkName(network)}</Fact>
-            <Fact label={row ? 'To recipient' : 'Total locked'}>
-              {units(built.payout, precision)} {ticker}
-            </Fact>
-            {stop && (
-              <Fact label="Returned to sender">
-                {units(built.returned, precision)} {ticker}
-              </Fact>
+            {built.kind !== 'claimAll' && (
+              <>
+                <Fact label={row ? 'To recipient' : 'Total locked'}>
+                  {units(built.payout, precision)} {ticker}
+                </Fact>
+                {stop && (
+                  <Fact label="Returned to sender">
+                    {units(built.returned, precision)} {ticker}
+                  </Fact>
+                )}
+                <Fact label={row ? 'Paid through' : 'Starts'}>{date(built.time, true)}</Fact>
+                {!row && <Fact label="Ends">{date(to, true)}</Fact>}
+              </>
             )}
-            <Fact label={row ? 'Paid through' : 'Starts'}>{date(built.time, true)}</Fact>
-            {!row && <Fact label="Ends">{date(to, true)}</Fact>}
             <Fact label="Network fee">
-              {units(built.fee, 12)} {symbol} ({String(built.fee)} mojos)
+              {units(built.fee, 12)} {symbol} ({String(built.fee)} {built.fee === 1n ? 'mojo' : 'mojos'})
             </Fact>
           </div>
-          {built.kind === 'claim' && !data?.assetId && built.fee >= built.payout && (
+          {built.kind === 'claimAll' && (
+            <ClaimBreakdown claims={built.claims} display={display} review />
+          )}
+          {basePayout > 0n && built.fee >= basePayout && (
             <p className="note warning">
-              The network fee is at least as much as this {symbol} payment. You can edit the fee or wait
+              The network fee is at least as much as the {symbol} payout. You can edit the fee or wait
               for more to accrue.
             </p>
           )}
@@ -247,22 +284,28 @@ export function Actions({
               error="Coinset’s estimate was unavailable. This fee uses the Chia SDK minimum rate. Confirmation may take longer."
             />
           )}
-          {selectedAsset && (
-            <AssetDetails
-              id={hex(bytes(selectedAsset, 32))}
-              display={display}
-              title={picked?.label?.title}
-            />
+          {built.kind !== 'claimAll' && (
+            <>
+              {selectedAsset && (
+                <AssetDetails
+                  id={hex(bytes(selectedAsset, 32))}
+                  display={display}
+                  title={picked?.label?.title}
+                />
+              )}
+              <Detail title="Recipient" value={data?.recipient ?? recipient.trim()} />
+              {built.clawback || data?.clawback ? (
+                <Detail title="Clawback address" value={built.clawback ?? data!.clawback!} />
+              ) : (
+                !row && (
+                  <p className="note warning">
+                    Clawback is off. You cannot recover the locked funds early.
+                  </p>
+                )
+              )}
+              <Detail title="Stream ID" value={built.id} />
+            </>
           )}
-          <Detail title="Recipient" value={data?.recipient ?? recipient.trim()} />
-          {built.clawback || data?.clawback ? (
-            <Detail title="Clawback address" value={built.clawback ?? data!.clawback!} />
-          ) : (
-            !row && (
-              <p className="note warning">Clawback is off. You cannot recover the locked funds early.</p>
-            )
-          )}
-          <Detail title="Stream ID" value={built.id} />
           <label className="check">
             <input type="checkbox" checked={confirm} onChange={(e) => setConfirm(e.target.checked)} />I
             checked these terms and want to submit this {networkName(network)} transaction.
@@ -270,7 +313,8 @@ export function Actions({
           <ErrorLine area={title} error={error} />
           {attempted && !busy && (
             <p className="note warning">
-              Check Sage for a pending transaction before trying again. The stream ID is saved.
+              Check Sage for a pending transaction before trying again.{' '}
+              {built.kind === 'create' && 'The stream ID is saved.'}
             </p>
           )}
           <div className="buttons">
@@ -318,7 +362,9 @@ export function Actions({
             }
           }}
         >
-          {row && data ? (
+          {mode.kind === 'claimAll' ? (
+            <ClaimBreakdown claims={mode.claims} display={display} />
+          ) : row && data ? (
             <>
               <h3 className="wrap">{display.name(row)}</h3>
               {data.assetId && <AssetDetails id={data.assetId} display={display} />}
