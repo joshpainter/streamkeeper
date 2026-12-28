@@ -16,7 +16,8 @@ import {
 } from 'chia-wallet-sdk-wasm'
 import type { WalletSpendableAssetCoin, WalletSignCoinSpend } from 'sage-app-sdk'
 import { bytes, hex, maxAmount, streamId, type Network } from './model'
-import { coinFromJson, integer } from './chain'
+import { coinFromJson } from './chain'
+import { integer } from './coinset'
 
 export interface Input {
   coin: Coin

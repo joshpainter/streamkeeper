@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
   ArrowUpFromLine,
@@ -13,6 +13,7 @@ import {
 import {
   accrued,
   backup,
+  claimTime,
   cleanLabel,
   networkName,
   paid,
@@ -25,6 +26,7 @@ import {
   type Row,
 } from './model'
 import { AssetDetails, CopyButton, date, Detail, ErrorLine, Fact, message, Modal } from './components'
+import { transactionBlock } from './coinset'
 import { mayAct, type Session } from './sage'
 import type { TokenDisplay } from './tokens'
 import type { ActionMode } from './Actions'
@@ -186,6 +188,34 @@ export function Backups({
   )
 }
 
+// Only an open, claimable stream needs the network clock. A fresh check
+// during transaction preparation remains authoritative.
+function useBlockTime(network: Network, enabled: boolean) {
+  const [state, setState] = useState<{ timestamp?: number; error?: string }>({})
+  useEffect(() => {
+    setState({})
+    if (!enabled) return
+    const controller = new AbortController()
+    const { signal } = controller
+    let timer: ReturnType<typeof setTimeout>
+    async function update() {
+      try {
+        const { timestamp } = await transactionBlock(network, signal)
+        if (!signal.aborted) setState({ timestamp })
+      } catch (e) {
+        if (!signal.aborted) setState({ error: message(e) })
+      }
+      if (!signal.aborted) timer = setTimeout(update, 30000)
+    }
+    void update()
+    return () => {
+      controller.abort()
+      clearTimeout(timer)
+    }
+  }, [network, enabled])
+  return enabled ? state : {}
+}
+
 interface DetailsProps {
   display: TokenDisplay
   row: Row
@@ -215,7 +245,11 @@ export function Details({
   const [confirm, ask] = useState(false)
   const [error, setError] = useState('')
   const data = row.data
-  const claimable = data ? accrued(data, time) : 0n
+  const canClaim = !!data && !demo && mayAct(s, data, false)
+  const checkTime = canClaim && !row.loading && !row.error
+  const block = useBlockTime(s.network, checkTime)
+  const cutoff = data && block.timestamp ? claimTime(data, block.timestamp, time) : undefined
+  const claimable = data ? accrued(data, cutoff ?? time) : 0n
   const { name, token, balance } = display
   const guarded = (fn: () => void) => {
     try {
@@ -261,17 +295,28 @@ export function Details({
             )}
           </div>
         )}
-        <ErrorLine error={error || row.error || ''} />
+        <ErrorLine error={error || row.error || block.error || ''} />
         {data && (
           <>
             <div className="box">
               <div className="fact">
-                <span>Claimable now</span>
-                <span className="status">{status(data, time)}</span>
+                <span>{cutoff === undefined ? 'Estimated accrual' : 'Claimable now'}</span>
+                <span className="status">{status(data, cutoff ?? time)}</span>
               </div>
               <h2>
                 {units(claimable, scale(data))} {token(data)}
               </h2>
+              {cutoff !== undefined && (
+                <small>Through {date(cutoff, true)} · Based on the latest transaction block</small>
+              )}
+              {cutoff !== undefined && claimable === 0n && accrued(data, time) > 0n && (
+                <small>
+                  Waiting for a transaction block with a payable amount. Checking every 30 seconds.
+                </small>
+              )}
+              {checkTime && !block.error && cutoff === undefined && (
+                <small role="status">Checking block time…</small>
+              )}
               <Fact label="Total">{balance(data, data.total)}</Fact>
               <Fact label="Paid out">{balance(data, paid(data))}</Fact>
               <Fact label="Still locked">{balance(data, data.remaining - claimable)}</Fact>
@@ -281,10 +326,10 @@ export function Details({
             </div>
             {!demo && (
               <div className="buttons actions">
-                {mayAct(s, data, false) && (
+                {canClaim && (
                   <button
                     className="primary ready grow"
-                    disabled={claimable <= 0n || row.loading || !!row.error}
+                    disabled={cutoff === undefined || claimable <= 0n}
                     onClick={() => act({ kind: 'claim', row })}
                   >
                     <ArrowUpFromLine />
@@ -332,7 +377,10 @@ export function Details({
             )}
             {!demo && (
               <small>
-                Last checked {date(data.checked, true)}. The live amount uses your device clock.
+                Stream history checked {date(data.checked, true)}.{' '}
+                {canClaim
+                  ? 'The amount is checked again before review.'
+                  : 'Estimates use your device clock.'}
               </small>
             )}
           </>

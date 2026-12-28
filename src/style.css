@@ -822,6 +822,10 @@ label small {
 label .muted {
   float: right;
 }
+.fee-choice {
+  display: grid;
+  gap: 10px;
+}
 .check {
   display: flex;
   align-items: flex-start;

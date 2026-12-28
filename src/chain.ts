@@ -1,4 +1,4 @@
-import { parse, parseNumberAndBigInt } from 'lossless-json'
+import { coinsetPost, integer } from './coinset'
 import {
   Clvm,
   Coin,
@@ -10,17 +10,7 @@ import {
   catPuzzleHash,
   type Program,
 } from 'chia-wallet-sdk-wasm'
-import {
-  addressPrefix,
-  bytes,
-  encode,
-  hex,
-  maxAmount,
-  now,
-  parseId,
-  type Network,
-  type Stream,
-} from './model'
+import { addressPrefix, bytes, encode, hex, now, parseId, type Network, type Stream } from './model'
 
 export interface RecordState {
   coin: Coin
@@ -32,17 +22,6 @@ export interface Chain {
   record(id: Uint8Array): Promise<RecordState>
   spend(id: Uint8Array, height: number): Promise<CoinSpend>
 }
-export const hosts = {
-  mainnet: 'https://api.coinset.org',
-  testnet11: 'https://testnet11.api.coinset.org',
-}
-
-export function integer(n: unknown) {
-  if (typeof n === 'number' && !Number.isSafeInteger(n)) throw Error('Unsafe amount.')
-  if (!/^[0-9]{1,20}$/.test(String(n)) || BigInt(String(n)) > maxAmount)
-    throw Error('Invalid chain amount.')
-  return BigInt(String(n))
-}
 function number(n: unknown) {
   const value = Number(integer(n))
   if (!Number.isSafeInteger(value) || value > 8640000000000) throw Error('Invalid height or time.')
@@ -53,7 +32,6 @@ export function coinFromJson(c: { parent_coin_info: string; puzzle_hash: string;
 }
 
 interface RPCResponse {
-  success: boolean
   coin_solution?: { coin: Parameters<typeof coinFromJson>[0]; puzzle_reveal: string; solution: string }
   coin_records?: {
     coin: Parameters<typeof coinFromJson>[0]
@@ -63,37 +41,7 @@ interface RPCResponse {
   }[]
 }
 export function coinset(network: Network, signal?: AbortSignal): Chain {
-  async function post(path: string, params: object) {
-    const timeout = new AbortController()
-    const stop = () => timeout.abort()
-    signal?.throwIfAborted()
-    signal?.addEventListener('abort', stop, { once: true })
-    const timer = setTimeout(stop, 18000)
-    try {
-      const res = await fetch(hosts[network] + '/' + path, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(params),
-        credentials: 'omit',
-        redirect: 'error',
-        referrerPolicy: 'no-referrer',
-        signal: timeout.signal,
-      })
-      if (!res.ok) throw Error('Coinset returned HTTP ' + res.status + '. Try refreshing later.')
-      const body = await res.text()
-      if (body.length > 2_000_000) throw Error('Coinset response is too large.')
-      const data = parse(body, null, parseNumberAndBigInt) as RPCResponse
-      if (!data?.success) throw Error('Coinset could not return the chain record.')
-      return data
-    } catch (e) {
-      if (e instanceof TypeError || timeout.signal.aborted)
-        throw Error('Could not reach Coinset. Check your connection and refresh.')
-      throw e
-    } finally {
-      clearTimeout(timer)
-      signal?.removeEventListener('abort', stop)
-    }
-  }
+  const post = (path: string, params: object) => coinsetPost<RPCResponse>(network, path, params, signal)
   return {
     async record(id) {
       const r = (

@@ -4,7 +4,7 @@ import { Simulator, type Coin, type CoinSpend } from 'chia-wallet-sdk-wasm'
 import { issue } from './simulator'
 import { follow, type Chain } from '../src/chain'
 import { launch, settle, walletInput, type Input } from '../src/spends'
-import { hex, paid, parseId } from '../src/model'
+import { claimTime, hex, paid, parseId } from '../src/model'
 
 function simulatorChain(sim: Simulator): Chain {
   return {
@@ -84,7 +84,17 @@ for (const cat of [false, true])
         sim.setNextTimestamp(1500n)
         sim.passTime(1n)
         const payer = sim.bls(10000n)
-        const claim = settle([payer], receiver.pk, first.live!, 1500, false, 10n)
+        const deviceTime = 1600
+        // Reproduce the previous behavior with the device ahead of the last block.
+        if (!stop) {
+          const early = settle([payer], receiver.pk, first.live!, deviceTime, false, 10n)
+          assert.throws(
+            () => sim.spendCoins(early, [payer.sk, receiver.sk]),
+            /AssertSecondsAbsoluteFailed/,
+          )
+        }
+        const cutoff = claimTime(first.stream, 1500, deviceTime)
+        const claim = settle([payer], receiver.pk, first.live!, cutoff, false, 10n)
         sim.spendCoins(claim, [payer.sk, receiver.sk])
         const second = await follow(id, chain)
         assert.equal(second.stream.remaining, 15000n)

@@ -179,7 +179,7 @@ async function mockSage(page: Page, network = 'testnet11') {
             getAssetCoins: async () => [input],
             signCoinSpends: async () => {
               calls.push('sign')
-              if (!approved) {
+              if (!approved && !sessionStorage.rejectTime) {
                 approved = true
                 throw Error('Rejected in Sage')
               }
@@ -187,6 +187,8 @@ async function mockSage(page: Page, network = 'testnet11') {
             },
             sendTransaction: async () => {
               calls.push('send')
+              if (sessionStorage.rejectTime)
+                return { status: 3, error: 'ASSERT_SECONDS_ABSOLUTE_FAILED' }
               return { status: 1, error: null }
             },
           },
@@ -248,29 +250,51 @@ test('Sage theme variables do not mask action or text colors in either theme', a
   await expect(page.locator('body')).toHaveJSProperty('scrollWidth', 375)
 })
 
-test('claim activates at the first whole mojo and becomes unavailable on a failed refresh', async ({
+function state(timestamp: number | null, synced = true) {
+  return {
+    success: true,
+    blockchain_state: {
+      sync: { synced, sync_mode: false },
+      peak: { height: 5155874, timestamp, prev_transaction_block_height: 5155871 },
+    },
+  }
+}
+
+test('claim waits for an actual transaction block and disables after a failed refresh', async ({
   page,
 }) => {
   const { stream } = await mockSage(page)
   let fail = false
+  let synced = false
+  let blockTime = stream.start + 9
   await page.route('https://*.coinset.org/**', (route) => {
     if (fail) return route.fulfill({ status: 503 })
-    const records = route.request().url().endsWith('/get_coin_records_by_names')
+    const path = new URL(route.request().url()).pathname
+    if (path === '/get_blockchain_state') return route.fulfill({ json: state(blockTime, synced) })
     return route.fulfill({
-      json: records
-        ? { success: true, coin_records: [stream.record] }
-        : { success: true, coin_solution: stream.spend },
+      json:
+        path === '/get_coin_records_by_names'
+          ? { success: true, coin_records: [stream.record] }
+          : { success: true, coin_solution: stream.spend },
     })
   })
-  await page.clock.setFixedTime(new Date((stream.start + 9) * 1000))
+  // The local estimate is already five mojos, while the chain has earned zero.
+  await page.clock.install({ time: new Date((stream.start + 50) * 1000) })
   await page.goto('/')
   await page.getByLabel('Stream IDs or links').fill(stream.id)
   await page.getByRole('button', { name: 'Import streams', exact: true }).click()
-  await page.locator('.money-cell').click({ timeout: 8000 })
+  await page.locator('.money-cell').click()
   const dialog = page.getByRole('dialog')
   const claim = dialog.getByRole('button', { name: 'Claim payment', exact: true })
+  await expect(dialog.getByRole('alert')).toContainText('not synced')
   await expect(claim).toBeDisabled()
-  await page.clock.setFixedTime(new Date((stream.start + 10) * 1000))
+  synced = true
+  await page.clock.fastForward(31_000)
+  await expect(dialog.locator('.box h2')).toHaveText('0 TXCH')
+  await expect(dialog).toContainText('Waiting for a transaction block')
+  await expect(claim).toBeDisabled()
+  blockTime = stream.start + 10
+  await page.clock.fastForward(31_000)
   await expect(claim).toBeEnabled()
   await expect(claim).toHaveCSS('background-color', 'rgb(0, 110, 91)')
   await expect(dialog.locator('.box h2')).toHaveText('0.000000000001 TXCH')
@@ -278,6 +302,64 @@ test('claim activates at the first whole mojo and becomes unavailable on a faile
   await dialog.getByRole('button', { name: 'Refresh', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('503')
   await expect(claim).toBeDisabled()
+})
+
+test('a manual XCH fee larger than the confirmed payout shows a warning before signing', async ({
+  page,
+}) => {
+  const { stream } = await mockSage(page)
+  await page.route('https://*.coinset.org/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/get_blockchain_state') return route.fulfill({ json: state(stream.start + 10) })
+    return route.fulfill({
+      json:
+        path === '/get_coin_records_by_names'
+          ? { success: true, coin_records: [stream.record] }
+          : { success: true, coin_solution: stream.spend },
+    })
+  })
+  await page.clock.setFixedTime(new Date((stream.start + 90) * 1000))
+  await page.goto('/')
+  await page.getByLabel('Stream IDs or links').fill(stream.id)
+  await page.getByRole('button', { name: 'Import streams', exact: true }).click()
+  await page.locator('.money-cell').click()
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Claim payment' }).click()
+  await dialog.getByRole('textbox', { name: /Network fee/ }).fill('10')
+  await dialog.getByText('Review in Testnet11').click()
+  await expect(dialog).toContainText('0.000000000001 TXCH')
+  await expect(dialog).toContainText('fee is at least as much')
+  await expect(dialog.getByText('Sign and submit in Sage')).toBeDisabled()
+})
+
+test('a missing estimate is disclosed, and editing allows a fixed fee without another lookup', async ({
+  page,
+}) => {
+  const fixture = await mockSage(page)
+  let quotes = 0
+  await page.route('https://*.coinset.org/**', (route) => {
+    if (route.request().url().endsWith('/get_fee_estimate')) quotes++
+    return route.fulfill({ status: 503 })
+  })
+  await page.goto('/')
+  await page.getByText('New stream').click()
+  await page.getByRole('textbox', { name: 'Recipient', exact: true }).fill(fixture.recipient)
+  await page.getByRole('textbox', { name: 'Total amount', exact: true }).fill('1')
+  const suggested = page.getByRole('checkbox', { name: 'Use suggested fee' })
+  await expect(suggested).not.toBeChecked()
+  await page.getByRole('textbox', { name: /Network fee/ }).fill('123')
+  await suggested.check()
+  await page.getByText('Review in Testnet11').click()
+  const dialog = page.getByRole('dialog')
+  await expect(dialog).toContainText('estimate was unavailable')
+  await expect(dialog).toContainText(/\([1-9][0-9]+ mojos\)/)
+  await expect(dialog.getByText('Sign and submit in Sage')).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Edit', exact: true }).click()
+  await suggested.uncheck()
+  await page.getByText('Review in Testnet11').click()
+  await expect(dialog).toContainText('(123 mojos)')
+  await expect(dialog).not.toContainText('estimate was unavailable')
+  expect(quotes).toBe(1)
 })
 
 test('Sage names require opt-in, use one filtered lookup and clear on revocation', async ({ page }) => {
@@ -341,14 +423,37 @@ test('an imported CAT picks up Sage edits on refresh, with the full ID in detail
   page,
 }) => {
   const { cat } = await mockSage(page)
-  await page.route('https://*.coinset.org/**', (route) =>
-    route.fulfill({
-      json: route.request().url().endsWith('/get_coin_records_by_names')
-        ? { success: true, coin_records: [cat.record] }
-        : { success: true, coin_solution: cat.spend },
-    }),
-  )
-  await page.clock.setFixedTime(new Date((cat.start + 50) * 1000))
+  let cutoff = cat.start + 50
+  const estimates: object[] = []
+  await page.route('https://*.coinset.org/**', (route) => {
+    const path = new URL(route.request().url()).pathname
+    if (path === '/get_blockchain_state') return route.fulfill({ json: state(null) })
+    if (path === '/get_block_record_by_height')
+      return route.fulfill({
+        json: {
+          success: true,
+          block_record: { height: 5155871, timestamp: cutoff },
+        },
+      })
+    if (path === '/get_fee_estimate') {
+      estimates.push(route.request().postDataJSON())
+      return route.fulfill({
+        json: {
+          success: true,
+          full_node_synced: true,
+          target_times: [60, 300, 3600],
+          estimates: [500000000, 300000000, 250000000],
+        },
+      })
+    }
+    return route.fulfill({
+      json:
+        path === '/get_coin_records_by_names'
+          ? { success: true, coin_records: [cat.record] }
+          : { success: true, coin_solution: cat.spend },
+    })
+  })
+  await page.clock.setFixedTime(new Date((cat.start + 90) * 1000))
   await page.goto('/')
   await page.getByLabel('Stream IDs or links').fill(cat.id)
   await page.getByRole('button', { name: 'Import streams', exact: true }).click()
@@ -372,10 +477,33 @@ test('an imported CAT picks up Sage edits on refresh, with the full ID in detail
   await expect(dialog.locator('.box h2')).toHaveText('0.005 MYT')
   await dialog.getByRole('button', { name: 'Claim payment' }).click()
   await expect(dialog).toContainText(cat.assetId)
+  await page.getByRole('checkbox', { name: 'Use suggested fee' }).check()
+  cutoff = cat.start + 9
+  await page.getByText('Review in Testnet11').click()
+  await expect(dialog.getByRole('alert')).toContainText('No payment has accrued')
+  expect(estimates).toHaveLength(0)
+  cutoff = cat.start + 60
   await page.getByText('Review in Testnet11').click()
   await expect(page.getByRole('heading', { name: 'Review transaction' })).toBeVisible()
   await expect(dialog).toContainText('Updated in Sage (MYT)')
   await expect(dialog).toContainText(cat.assetId)
-  await expect(dialog).toContainText('0.005 MYT')
-  await expect(dialog.getByText('Sign and submit in Sage')).toBeDisabled()
+  await expect(dialog).toContainText('0.006 MYT')
+  await expect(dialog).toContainText('Suggested fee based on Coinset')
+  await expect(dialog).toContainText(/\([1-9][0-9]+ mojos\)/)
+  expect(estimates).toEqual([{ cost: 50000000, target_times: [60, 300, 3600] }])
+  const sign = dialog.getByText('Sign and submit in Sage')
+  await expect(sign).toBeDisabled()
+  // An individual peer can lag behind Coinset. Never retry automatically.
+  await page.evaluate(() => {
+    sessionStorage.rejectTime = 'yes'
+  })
+  await dialog.getByRole('checkbox').check()
+  await sign.click()
+  await expect(dialog.getByRole('alert')).toContainText('Wait for the next transaction block')
+  await expect(sign).toBeDisabled()
+  expect(await page.evaluate(() => (window as Window & { calls?: string[] }).calls)).toEqual([
+    'wallet.get_transactions',
+    'sign',
+    'send',
+  ])
 })

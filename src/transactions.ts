@@ -1,6 +1,8 @@
 import { PublicKey, standardPuzzleHash, type CoinSpend } from 'chia-wallet-sdk-wasm'
-import { addressHash, bytes, hex, now, parseId, short, type Stream } from './model'
+import { accrued, addressHash, bytes, claimTime, hex, now, parseId, short, type Stream } from './model'
 import { follow } from './chain'
+import { transactionBlock } from './coinset'
+import { withFee, type FeeChoice, type FeeSource } from './fees'
 import { launch, settle, toWallet, walletInput, type Input, type Launch } from './spends'
 import { addressFor, request, requireSession, type Session } from './sage'
 
@@ -65,6 +67,15 @@ async function authorityKey(s: Session, inputs: Input[], target: Uint8Array) {
   throw Error('This wallet does not control the required address.')
 }
 
+// Keep the same coins during fee estimation unless the new amount requires more.
+function baseFunding(s: Session) {
+  let inputs: Input[] = []
+  return async (target: bigint) => {
+    if (inputs.reduce((sum, i) => sum + i.coin.amount, 0n) < target) inputs = await funding(s, target)
+    return inputs
+  }
+}
+
 export interface Prepared {
   id: string
   spends: CoinSpend[]
@@ -75,31 +86,36 @@ export interface Prepared {
   payout: bigint
   returned: bigint
   fee: bigint
+  feeSource?: FeeSource
 }
 
 export async function prepareLaunch(
   s: Session,
-  plan: Omit<Launch, 'clawback'>,
+  plan: Omit<Launch, 'clawback' | 'fee'> & { fee: FeeChoice },
   cancelable: boolean,
 ): Promise<Prepared> {
   if (plan.network !== s.network) throw Error('Wrong wallet network.')
-  const inputs = await funding(s, plan.amount + (plan.assetId ? 0n : plan.fee), plan.assetId)
-  if (plan.assetId && plan.fee) inputs.push(...(await funding(s, plan.fee)))
-  const clawback = cancelable ? standardPuzzleHash(inputs[0].pk) : undefined
-  if (clawback && hex(clawback) === hex(plan.recipient))
-    throw Error(
-      'Choose a different recipient or turn off clawback. The two authorization addresses must differ.',
-    )
-  const built = launch(inputs, { ...plan, clawback })
+  const cats = plan.assetId ? await funding(s, plan.amount, plan.assetId) : []
+  const base = baseFunding(s)
+  const built = await withFee(s.network, plan.fee, async (fee) => {
+    const inputs = [...cats, ...(await base(plan.assetId ? fee : plan.amount + fee))]
+    const clawback = cancelable ? standardPuzzleHash(inputs[0].pk) : undefined
+    if (clawback && hex(clawback) === hex(plan.recipient))
+      throw Error(
+        'Choose a different recipient or turn off clawback. The two authorization addresses must differ.',
+      )
+    return {
+      ...launch(inputs, { ...plan, fee, clawback }),
+      clawback: clawback && addressFor(s, clawback),
+    }
+  })
   return {
     ...built,
     expires: Math.min(now() + 600, plan.end),
-    clawback: clawback && addressFor(s, clawback),
     kind: 'create',
     time: plan.start,
     payout: plan.amount,
     returned: 0n,
-    fee: plan.fee,
   }
 }
 
@@ -108,39 +124,51 @@ export async function preparePayment(
   id: string,
   shown: Stream,
   stop: boolean,
-  fee: bigint,
+  fee: FeeChoice,
 ): Promise<Prepared> {
   if (parseId(id).network !== s.network) throw Error('Wrong network.')
-  const inputs = await funding(s, fee || 1n)
-  const key = await authorityKey(
-    s,
-    inputs,
-    addressHash(stop ? (shown.clawback ?? '') : shown.recipient, s.network),
-  )
   const { stream, live } = await follow(id)
   if (
     !live ||
     stream.last !== shown.last ||
+    stream.end !== shown.end ||
     stream.remaining !== shown.remaining ||
     stream.recipient !== shown.recipient ||
     stream.clawback !== shown.clawback ||
     stream.assetId !== shown.assetId
   )
     throw Error('Stream changed. Refresh before continuing.')
-  // Claims use ASSERT_SECONDS_ABSOLUTE. A stop uses ASSERT_BEFORE_SECONDS_ABSOLUTE.
-  const time = stop ? Math.max(now() + 600, stream.last) : Math.min(now(), stream.end)
+  // A claim needs a time already reached by the network, whereas a clawback
+  // has an upper time bound that must still be in the future when confirmed.
+  const block = stop ? undefined : await transactionBlock(s.network)
+  const time = block ? claimTime(stream, block.timestamp, now()) : Math.max(now() + 600, stream.last)
   if (stop && time >= stream.end) throw Error('Too close to the end to stop this stream.')
-  const spends = settle(inputs, key, live, time, stop, fee)
+  if (!stop && accrued(stream, time) === 0n)
+    throw Error(
+      'No payment has accrued at the latest transaction block. Wait for another block and refresh.',
+    )
+  const base = baseFunding(s)
+  const authority = addressHash(stop ? (stream.clawback ?? '') : stream.recipient, s.network)
+  let key: PublicKey | undefined
+  const built = await withFee(
+    s.network,
+    fee,
+    async (amount) => {
+      const inputs = await base(amount || 1n)
+      key ??= await authorityKey(s, inputs, authority)
+      return { spends: settle(inputs, key, live, time, stop, amount) }
+    },
+    block?.height,
+  )
   const payout = live.info.amountToBePaid(stream.remaining, BigInt(time))
   return {
     id,
-    spends,
+    ...built,
     expires: now() + 480,
     kind: stop ? 'stop' : 'claim',
     time,
     payout,
     returned: stop ? stream.remaining - payout : 0n,
-    fee,
   }
 }
 

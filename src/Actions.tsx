@@ -1,3 +1,4 @@
+import { formatSageError } from 'sage-app-sdk'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
   ArrowRight,
@@ -88,6 +89,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
   const [end, setEnd] = useState(() => local(now() + 30 * 86400))
   const [cancelable, setCancelable] = useState(true)
   const [fee, setFee] = useState('0')
+  const [suggested, setSuggested] = useState(false)
   const [built, setBuilt] = useState<Prepared>()
   const [busy, setBusy] = useState('')
   const [result, setResult] = useState(false)
@@ -113,7 +115,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
     setError('')
     setBusy('Preparing review…')
     try {
-      const networkFee = amount(fee, 0, true)
+      const networkFee = suggested ? ('suggested' as const) : amount(fee, 0, true)
       const tx = await import('./transactions')
       if (mode.kind === 'create') {
         if (
@@ -158,7 +160,13 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
       setResult(true)
       refresh(built.id)
     } catch (e) {
-      setError(message(e))
+      const early =
+        built.kind === 'claim' && /assert_?seconds_?absolute_?failed/i.test(formatSageError(e))
+      setError(
+        early
+          ? 'The receiving node has not reached the claim time yet. Wait for the next transaction block, then refresh the stream and review a new claim.'
+          : message(e),
+      )
     } finally {
       setBusy('')
     }
@@ -200,6 +208,24 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
               {units(built.fee, 12)} {symbol} ({String(built.fee)} mojos)
             </Fact>
           </div>
+          {built.kind === 'claim' && !data?.assetId && built.fee >= built.payout && (
+            <p className="note warning">
+              The network fee is at least as much as this {symbol} payment. You can edit the fee or wait
+              for more to accrue.
+            </p>
+          )}
+          {built.feeSource === 'standard' && (
+            <small>
+              Suggested fee based on Coinset’s 5-minute estimate and this transaction’s cost.
+              Confirmation time can vary.
+            </small>
+          )}
+          {built.feeSource === 'minimum' && (
+            <p className="note warning">
+              Coinset’s estimate was unavailable. This fee uses the Chia SDK minimum rate. Confirmation
+              may take longer.
+            </p>
+          )}
           {selectedAsset && <AssetDetails id={hex(bytes(selectedAsset, 32))} display={display} />}
           <Detail title="Recipient" value={data?.recipient ?? recipient.trim()} />
           {built.clawback || data?.clawback ? (
@@ -217,7 +243,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
           <ErrorLine error={error} />
           {attempted && !busy && (
             <p className="note warning">
-              Check Sage for the transaction before trying again. The stream ID is saved.
+              Check Sage for a pending transaction before trying again. The stream ID is saved.
             </p>
           )}
           <div className="buttons">
@@ -251,7 +277,7 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
               <p className="note">
                 {stop
                   ? 'The recipient gets the amount earned through the cutoff. The rest returns to the clawback address. We allow ten minutes for confirmation, or use the start time if later.'
-                  : 'Claim all currently accrued funds. The remainder continues streaming on the original schedule.'}
+                  : 'Claim through the latest transaction block. The amount can be slightly below the live estimate. The rest keeps streaming.'}
               </p>
             </>
           ) : (
@@ -362,16 +388,37 @@ export function Actions({ mode, display, setDraft, session: s, close, save, refr
               </label>
             </>
           )}
-          <label>
-            Network fee <span className="muted">in {symbol} mojos</span>
-            <input
-              required
-              inputMode="numeric"
-              pattern="[0-9]+"
-              value={fee}
-              onChange={(e) => setFee(e.target.value)}
-            />
-          </label>
+          <div className="fee-choice">
+            {enabled && (
+              <label className="check">
+                <input
+                  type="checkbox"
+                  checked={suggested}
+                  disabled={!!busy}
+                  onChange={(e) => setSuggested(e.target.checked)}
+                />
+                Use suggested fee
+              </label>
+            )}
+            {suggested ? (
+              <small>
+                Uses Coinset’s 5-minute estimate or the Chia SDK minimum rate. You’ll see the exact{' '}
+                {symbol} fee before signing.
+              </small>
+            ) : (
+              <label>
+                Network fee <span className="muted">in {symbol} mojos</span>
+                <input
+                  required
+                  inputMode="numeric"
+                  pattern="[0-9]+"
+                  value={fee}
+                  disabled={!!busy}
+                  onChange={(e) => setFee(e.target.value)}
+                />
+              </label>
+            )}
+          </div>
           <ErrorLine error={error} />
           {enabled ? (
             <button className="primary" disabled={!!busy}>

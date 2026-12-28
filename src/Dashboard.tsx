@@ -545,7 +545,7 @@ export function Dashboard({
                     <span>Stream</span>
                     <span>Status</span>
                     <span>Accrued / total</span>
-                    <span>Claimable</span>
+                    <span>Estimated accrual</span>
                     <span />
                   </div>
                   {filtered.map((r) => (
@@ -564,7 +564,7 @@ export function Dashboard({
                   <small className="foot">
                     {busy
                       ? 'Checking Coinset…'
-                      : 'Amounts update every second. Refresh to check for new claims.'}
+                      : 'Live estimates use your device clock. Open a stream to check the claimable amount.'}
                   </small>
                 )}
               </section>
@@ -621,7 +621,7 @@ export function Dashboard({
                 <ErrorLine error={names.error} />
               </div>
             )}
-            <small>Streamkeeper v0.1.1 · CHIP-0041</small>
+            <small>Streamkeeper v0.1.2 · CHIP-0041</small>
           </div>
         </Modal>
       )}

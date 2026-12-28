@@ -20,14 +20,22 @@ This is an early build. Transaction tests use the Chia SDK simulator and a simul
 2. In Streamkeeper, choose the same network. Paste IDs or links one per line, or import the previous dashboard's savedStreams JSON array. Links from streaming.fireacademy.io and streaming.kuhi.to are parsed locally. A backup can also be merged into an existing list.
 3. Open any row to name it, see the schedule and payments, or copy the stream ID. Use **Backups** to download or copy the IDs and labels. Store that plain-text file privately. Removing an entry from the watchlist leaves its on-chain stream alone.
 
-A stream ID identifies the original streaming coin. Streamkeeper follows its confirmed spends through partial claims until it finds the live coin, a final payout, or a clawback. It checks puzzle reveals, launch memos and payment outputs with the [Chia Wallet SDK](https://github.com/xch-dev/chia-wallet-sdk). Accrual is estimated from the remaining coin with integer arithmetic and the device clock. Refresh to check for new on-chain claims. A lookup failure keeps the ID available for backup and retry.
+A stream ID identifies the original streaming coin. Streamkeeper follows its confirmed spends through partial claims until it finds the live coin, a final payout, or a clawback. It checks puzzle reveals, launch memos and payment outputs with the [Chia Wallet SDK](https://github.com/xch-dev/chia-wallet-sdk). The dashboard estimates accrual from the remaining coin with integer arithmetic and the device clock. Refresh to check for new on-chain claims. A lookup failure keeps the ID available for backup and retry.
 
 ## Send or receive
 
 - **New stream** accepts a recipient address for the selected network, an amount, a start and end time, and a fee in base-currency mojos. Use a 64-digit hex asset ID for a standard CAT. XCH has 12 decimal places, CATs have 3. The full amount locks on confirmation. A future start delays accrual.
 - **Allow clawback** uses the first funding coin's wallet address. If disabled, the sender cannot stop the stream. Review the exact addresses and terms, then approve signing in Sage. The ID is saved locally before broadcast. Share it with the recipient. Check Sage for confirmation before retrying an uncertain submission.
-- **Claim payment** requests the accrued portion. A claim needs a spendable base coin to authorize the recipient, even with a zero fee. Each claim requires a separate Sage approval. There is no unattended signing.
+- **Claim payment** requests the amount earned through the latest transaction block, capped at the scheduled end and the device time. A claim needs a spendable base coin to authorize the recipient, even with a zero fee. Each claim requires a separate Sage approval. There is no unattended signing.
 - **Stop stream** sends the earned portion to the recipient and returns the rest to the clawback address. The cutoff allows ten minutes for confirmation, or uses the scheduled start if later. Review the exact split before approval.
+
+## Claim timing and network fees
+
+[Chia checks time locks](https://docs.chia.net/chia-blockchain/architecture/mempool/time-locks/) against the last transaction block. A live estimate can be ahead of that block. When you open an incoming stream in a signing wallet, Streamkeeper checks the synced block time every 30 seconds and again before preparing the review. If it cannot verify the timestamp, claiming stays disabled. The review shows the exact cutoff and payout. Anything earned later remains in the stream.
+
+If a peer reports `ASSERT_SECONDS_ABSOLUTE_FAILED`, check Sage for a pending transaction before trying again. Wait for the next transaction block, refresh the stream and review a new claim. Raising the network fee cannot satisfy a time lock. Streamkeeper never retries a submission automatically.
+
+For creation, claims and stops, enter a fee in base-currency mojos or select **Use suggested fee**. Streamkeeper uses [Sage’s Standard fee calculation](https://github.com/xch-dev/sage/blob/main/crates/sage/src/utils/fees.rs) with Coinset’s five-minute target. It sends only a fixed sample cost and target times for the estimate. The Chia Wallet SDK measures your actual transaction cost locally, including extra inputs needed to cover the fee. If estimates are unavailable, the review identifies the SDK minimum rate as the fallback. Check the exact fee before signing. Confirmation times vary.
 
 ## Token names
 
@@ -41,7 +49,7 @@ If there is no matching transaction or permission, the app uses the bundled dire
 
 IDs and labels are kept in local webview storage by network and wallet fingerprint. Only the selected network's Coinset API receives coin IDs and block heights for lookups. Coinset is trusted for chain inclusion, ordering, and freshness. Streamkeeper runs no account server, requests no secret key and has no analytics. Back up IDs before clearing storage, changing installations or switching devices.
 
-The watchlist is ID-based. There is no wallet-wide search. Sage checks the recipient and clawback addresses locally. An irrevocable outgoing stream can appear under Watching. The app supports standard BLS wallet coins and non-revocable CATs. The list holds 500 IDs and follows up to 512 spends per ID. Funding considers up to 5,000 coins per asset and 100 total inputs. Fees are entered manually and zero may be insufficient.
+The watchlist is ID-based. There is no wallet-wide search. Sage checks the recipient and clawback addresses locally. An irrevocable outgoing stream can appear under Watching. The app supports standard BLS wallet coins and non-revocable CATs. The list holds 500 IDs and follows up to 512 spends per ID. Funding considers up to 5,000 coins per asset and 100 total inputs. A zero fee may be insufficient for confirmation.
 
 ## Development
 

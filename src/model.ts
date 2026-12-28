@@ -87,6 +87,10 @@ export const hasRecipient = (role: Role) => role === 'incoming' || role === 'bot
 export const canStop = (role: Role) => role === 'outgoing' || role === 'both'
 export const scale = (s: Stream) => (s.assetId ? 3 : 12)
 export const paid = (s: Stream) => s.total - s.remaining - s.returned
+// Never ask a peer to accept a time beyond the confirmed chain or stream end.
+export function claimTime(s: Stream, blockTime: number, clock: number) {
+  return Math.min(s.end, blockTime, clock)
+}
 export function accrued(s: Stream, time: number) {
   if (s.remaining === 0n || time <= s.last) return 0n
   if (time >= s.end) return s.remaining
