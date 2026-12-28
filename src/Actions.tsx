@@ -374,7 +374,7 @@ export function Actions({
               <p className="note">
                 {stop
                   ? 'The recipient gets the amount earned through the cutoff. The rest returns to the clawback address. We allow ten minutes for confirmation, or use the start time if later.'
-                  : 'Claim through the latest transaction block. The amount can be slightly below the live estimate. The rest keeps streaming.'}
+                  : 'Streamkeeper checks the latest transaction block again before review. Once the stream matures, you can claim the full remaining balance.'}
               </p>
             </>
           ) : (

@@ -24,6 +24,7 @@ import {
 import {
   accrued,
   canStop,
+  claimTime,
   hasRecipient,
   networkName,
   paid,
@@ -49,7 +50,7 @@ import { examples } from './samples'
 import { useLibrary } from './useLibrary'
 import { useBlockTime } from './useBlockTime'
 import { availablePayments, paymentTotals, type Claim } from './claims'
-import type { Session } from './sage'
+import { mayAct, type Session } from './sage'
 
 const roles = {
   incoming: ['Incoming', ArrowDownLeft],
@@ -250,13 +251,13 @@ function StreamRow({
             <small>
               {r.pending
                 ? pendingLabel(r.pending)
-                : s.remaining
-                  ? s.start > time
-                    ? 'Starts ' + date(s.start)
-                    : time >= s.end
-                      ? 'Fully accrued'
-                      : 'Ends ' + date(s.end)
-                  : state}
+                : state === 'Scheduled'
+                  ? 'Starts ' + date(s.start)
+                  : state === 'Matured'
+                    ? 'Fully accrued'
+                    : state === 'Active'
+                      ? 'Ends ' + date(s.end)
+                      : state}
             </small>
           </span>
         </>
@@ -293,17 +294,19 @@ function Ledger({
   rows,
   open,
   display,
+  timeFor,
 }: {
   rows: Row[]
   open: (id: string) => void
   display: TokenDisplay
+  timeFor: (row: Row) => number
 }) {
   const entries = rows
     .flatMap((row) => {
       const s = row.data
       if (!s) return []
       return [
-        ...(s.start <= now()
+        ...(s.start <= timeFor(row)
           ? [{ row, time: s.start, label: 'Stream start', value: s.total, coin: row.id }]
           : []),
         ...s.history.map((h) => ({
@@ -371,17 +374,24 @@ export function Dashboard({
   const busy = rows.some((r) => r.loading)
   const wallet = s.wallet
   const signing = !isDemo && !!s.client && wallet?.kind === 'bls'
-  const needsBlock =
-    signing &&
-    rows.some(
-      (r) =>
-        r.data?.remaining &&
-        hasRecipient(r.data.role) &&
-        !r.loading &&
-        !r.error &&
-        (!r.pending || r.pending.until <= time),
-    )
+  const needsClock = (r: Row) =>
+    !isDemo &&
+    !!r.data &&
+    mayAct(s, r.data, false) &&
+    !r.loading &&
+    !r.error &&
+    (!r.pending || r.pending.until <= time)
+  const needsBlock = rows.some(needsClock)
   const block = useBlockTime(n, needsBlock)
+  // Keep the filter, row, and details on the same cutoff as the payment summary.
+  function claimClock(row: Row) {
+    if (!row.data || !needsClock(row)) return
+    return {
+      cutoff: block.timestamp === undefined ? undefined : claimTime(row.data, block.timestamp, time),
+      error: block.error,
+    }
+  }
+  const timeFor = (row: Row) => claimClock(row)?.cutoff ?? time
   const payments = availablePayments(rows, signing ? block.timestamp : time, time, !isDemo && !wallet)
   const selectedStreams =
     action?.kind === 'claimAll' ? action.claims : action && action.kind !== 'create' ? [action.row] : []
@@ -443,9 +453,12 @@ export function Dashboard({
     )
       return false
     if (filter === 'All') return true
-    // New imports, pending launches and lookup failures must stay reachable.
-    if (filter === 'Active') return !d || status(d, time) === 'Active'
-    if (!d) return false
+    // Keep unresolved imports visible until their first successful lookup.
+    if (!d) return filter === 'Active'
+    if (filter === 'Active') {
+      const state = status(d, timeFor(r))
+      return state === 'Active' || state === 'Matured'
+    }
     if (filter === 'Closed') return !d.remaining
     return filter === 'Incoming' ? hasRecipient(d.role) : canStop(d.role)
   })
@@ -530,7 +543,7 @@ export function Dashboard({
         )}
         <ErrorLine area="Watchlist" error={library.error || library.updateError} />
         {tab === 'Activity' ? (
-          <Ledger rows={rows} open={open} display={display} />
+          <Ledger rows={rows} open={open} display={display} timeFor={timeFor} />
         ) : (
           <>
             {!selectedRow && !action && <ErrorLine area="Claim all" error={block.error || ''} />}
@@ -628,7 +641,13 @@ export function Dashboard({
                     <span />
                   </div>
                   {filtered.map((r) => (
-                    <StreamRow key={r.id} r={r} display={display} time={time} open={() => open(r.id)} />
+                    <StreamRow
+                      key={r.id}
+                      r={r}
+                      display={display}
+                      time={timeFor(r)}
+                      open={() => open(r.id)}
+                    />
                   ))}
                   {!filtered.length && (
                     <div className="blank">
@@ -712,7 +731,7 @@ export function Dashboard({
       )}
       {selectedRow && (
         <Details
-          block={block}
+          claimClock={claimClock(selectedRow)}
           display={display}
           key={selected}
           row={selectedRow}

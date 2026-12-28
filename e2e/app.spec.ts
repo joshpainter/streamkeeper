@@ -44,6 +44,26 @@ test('demo is isolated, filterable and fits narrow screens', async ({ page }) =>
   await expect(page.getByText('Import existing streams')).toBeVisible()
 })
 
+test('Active includes matured outgoing streams in preview and excludes scheduled and paid streams', async ({
+  page,
+}) => {
+  await page.clock.install()
+  await page.goto('/')
+  await page.getByText('Try demo').click()
+  const rows = page.locator('.stream-row')
+  await expect(rows).toHaveCount(3)
+  await expect(rows.filter({ hasText: 'Research stipend' })).toHaveCount(0)
+  await page.clock.fastForward(20 * 86_400_000)
+  await expect(rows).toHaveCount(4)
+  await expect(rows.filter({ hasText: 'Research stipend' })).toContainText('Active')
+  await expect(rows.filter({ hasText: 'Contributor bonus' })).toHaveCount(0)
+  const matured = rows.filter({ hasText: 'Design retainer' })
+  await expect(matured).toContainText('Matured')
+  await matured.click()
+  await expect(page.getByRole('dialog').locator('.status')).toHaveText('Matured')
+  await expect(page.getByRole('dialog')).toContainText('Estimated accrual')
+})
+
 test('invalid input, failed lookup, restore, merge and local removal', async ({ page }) => {
   await page.route('https://*.coinset.org/**', (route) => route.fulfill({ status: 503 }))
   await page.goto('/')
@@ -603,6 +623,8 @@ test('an imported CAT picks up Sage edits on refresh, with the full ID in detail
   await page.getByRole('button', { name: 'Refresh all' }).click()
   const row = page.locator('.stream-row')
   await expect(row).toContainText('Updated in Sage (MYT)')
+  await expect(row.locator('.money-cell strong')).toHaveText('0.005 MYT')
+  await expect(row.locator('.progress')).toContainText('50%')
   await page.getByPlaceholder('Find a stream').fill('updated')
   await row.click()
   const dialog = page.getByRole('dialog')
@@ -877,14 +899,21 @@ test('two existing grants enable CATs automatically, a single grant never prompt
   expect(await calls()).toEqual([])
 })
 
-async function trackedStream(page: Page, initial: 0 | 1 = 0) {
-  const { changes } = await mockSage(page)
-  const chain = { confirmed: Number(initial), offline: false, records: [] as string[][], spends: 0 }
+async function trackedStream(page: Page, initial: 0 | 1 = 0, final: 'stop' | 'payout' = 'stop') {
+  const fixture = await mockSage(page)
+  const changes = final === 'stop' ? fixture.changes : fixture.payout
+  const chain = {
+    confirmed: Number(initial),
+    cutoff: changes.start + 100,
+    offline: false,
+    records: [] as string[][],
+    spends: 0,
+  }
   await page.clock.install({ time: new Date((changes.start + (initial ? 160 : 100)) * 1000) })
   await page.route('https://*.coinset.org/**', (route) => {
     const path = new URL(route.request().url()).pathname
     const request = route.request().postDataJSON()
-    if (path === '/get_blockchain_state') return route.fulfill({ json: state(changes.start + 100) })
+    if (path === '/get_blockchain_state') return route.fulfill({ json: state(chain.cutoff) })
     if (path === '/get_coin_records_by_names') {
       chain.records.push(request.names)
       if (chain.offline) return route.fulfill({ status: 503 })
@@ -936,6 +965,49 @@ async function trackedStream(page: Page, initial: 0 | 1 = 0) {
   }
   return { chain, changes, calls, dialog, sign, review, submit }
 }
+
+test('Active keeps a partially paid stream through maturity until the final claim confirms', async ({
+  page,
+}) => {
+  const { chain, changes, calls, dialog, review, submit } = await trackedStream(page, 1, 'payout')
+  const row = page.locator('.stream-row')
+  const badge = row.locator('.badge')
+  const total = page.locator('.hero .total')
+  // Wait for the first block check to finish and schedule its refresh.
+  await expect(page.locator('.hero h1')).toHaveText('No payments to claim')
+  // The device passes the end while the most recent transaction block is still behind.
+  chain.cutoff = changes.end - 20
+  await page.clock.fastForward(1_900_000)
+  await expect(total).toHaveText('0.00000000188 TXCH')
+  await expect(badge).toHaveText('Active')
+  await expect(row.locator('.progress')).toContainText('99%')
+  await expect(row.locator('.money-cell')).toContainText('Ends')
+  await row.click()
+  await expect(dialog.locator('.status')).toHaveText('Active')
+  await expect(dialog.locator('.box h2')).toHaveText('0.00000000188 TXCH')
+  await expect(dialog).toContainText('Waiting for a transaction block at or after the scheduled end')
+
+  chain.cutoff = changes.end
+  await page.clock.fastForward(31_000)
+  await expect(dialog.locator('.status')).toHaveText('Matured')
+  await expect(dialog.locator('.box h2')).toHaveText('0.0000000019 TXCH')
+  await expect(dialog).not.toContainText('Waiting for a transaction block')
+  await page.keyboard.press('Escape')
+  await expect(total).toHaveText('0.0000000019 TXCH')
+  await expect(badge).toHaveText('Matured')
+  await expect(row.locator('.progress')).toContainText('100%')
+  await expect(row.locator('.money-cell')).toContainText('Fully accrued')
+  await review('Claim payment')
+  await submit()
+  await expect(row).toContainText('Claim pending')
+  chain.confirmed = 2
+  await page.clock.fastForward(16_000)
+  await expect(row).toHaveCount(0)
+  await expect(total).toHaveCount(0)
+  await page.getByRole('button', { name: 'Closed', exact: true }).click()
+  await expect(badge).toHaveText('Paid out')
+  expect(await calls()).toEqual(['sign', 'send'])
+})
 
 test('a pending claim survives early checks, then its new coin tracks an external stop', async ({
   page,

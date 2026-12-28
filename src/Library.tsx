@@ -13,7 +13,6 @@ import {
 import {
   accrued,
   backup,
-  claimTime,
   cleanLabel,
   networkName,
   paid,
@@ -27,7 +26,6 @@ import {
   type Row,
 } from './model'
 import { AssetDetails, CopyButton, date, Detail, ErrorLine, Fact, message, Modal } from './components'
-import type { BlockTime } from './useBlockTime'
 import { mayAct, type Session } from './sage'
 import type { TokenDisplay } from './tokens'
 import type { ActionMode } from './Actions'
@@ -189,10 +187,8 @@ export function Backups({
   )
 }
 
-// Only an open, claimable stream needs the network clock. A fresh check
-// during transaction preparation remains authoritative.
 interface DetailsProps {
-  block: BlockTime
+  claimClock?: { cutoff?: number; error?: string }
   display: TokenDisplay
   row: Row
   session: Session
@@ -205,7 +201,7 @@ interface DetailsProps {
   act: (m: ActionMode) => void
 }
 export function Details({
-  block: latest,
+  claimClock,
   display,
   row,
   session: s,
@@ -224,9 +220,7 @@ export function Details({
   const data = row.data
   const canClaim = !!data && !demo && mayAct(s, data, false)
   const confirming = !!row.pending && row.pending.until > time
-  const checkTime = canClaim && !row.loading && !row.error && !confirming
-  const block = checkTime ? latest : {}
-  const cutoff = data && block.timestamp ? claimTime(data, block.timestamp, time) : undefined
+  const cutoff = claimClock?.cutoff
   const claimable = data ? accrued(data, cutoff ?? time) : 0n
   const { name, token, balance } = display
   const guarded = (fn: () => void) => {
@@ -273,7 +267,7 @@ export function Details({
             )}
           </div>
         )}
-        <ErrorLine area="Stream details" error={error || row.error || block.error || ''} />
+        <ErrorLine area="Stream details" error={error || row.error || claimClock?.error || ''} />
         {row.pending && (
           <p className="note" role="status">
             {confirming
@@ -294,12 +288,21 @@ export function Details({
               {cutoff !== undefined && (
                 <small>Through {date(cutoff, true)} · Based on the latest transaction block</small>
               )}
-              {cutoff !== undefined && claimable === 0n && accrued(data, time) > 0n && (
+              {cutoff !== undefined && cutoff < data.end && time >= data.end ? (
                 <small>
-                  Waiting for a transaction block with a payable amount. Checking every 30 seconds.
+                  Waiting for a transaction block at or after the scheduled end. Checking every 30
+                  seconds.
                 </small>
+              ) : (
+                cutoff !== undefined &&
+                claimable === 0n &&
+                accrued(data, time) > 0n && (
+                  <small>
+                    Waiting for a transaction block with a payable amount. Checking every 30 seconds.
+                  </small>
+                )
               )}
-              {checkTime && !block.error && cutoff === undefined && (
+              {claimClock && !claimClock.error && cutoff === undefined && (
                 <small role="status">Checking block time…</small>
               )}
               <Fact label="Total">{balance(data, data.total)}</Fact>

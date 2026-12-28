@@ -20,9 +20,9 @@ This is an early build. Transaction tests use the Chia SDK simulator and a simul
 2. In Streamkeeper, choose the same network. Paste IDs or links one per line, or import the previous dashboard's savedStreams JSON array. Links from streaming.fireacademy.io and streaming.kuhi.to are parsed locally. A backup can also be merged into an existing list.
 3. Open any row to name it, see the schedule and payments, or copy the stream ID. Use **Backups** to download or copy the IDs and labels. Store that plain-text file privately. Removing an entry from the watchlist leaves its on-chain stream alone.
 
-A stream ID identifies the original streaming coin. Streamkeeper follows its confirmed spends through partial claims until it finds the live coin, a final payout, or a clawback. It checks puzzle reveals, launch memos and payment outputs with the [Chia Wallet SDK](https://github.com/xch-dev/chia-wallet-sdk). The dashboard estimates accrual from the remaining coin with integer arithmetic and the device clock. A lookup failure keeps the ID available for backup and retry.
+A stream ID identifies the original streaming coin. Streamkeeper follows its confirmed spends through partial claims until it finds the live coin, a final payout, or a clawback. It checks puzzle reveals, launch memos and payment outputs with the [Chia Wallet SDK](https://github.com/xch-dev/chia-wallet-sdk). The dashboard calculates accrual from the remaining coin with integer arithmetic. A lookup failure keeps the ID available for backup and retry.
 
-**Active** opens first. New imports and lookup errors stay visible there while their status is unknown. Choose **All** at the far right to include scheduled, fully accrued and closed streams.
+**Active** opens first. It includes streams that are accruing and **Matured** streams with an unclaimed balance. They stay there through partial claims and move to **Closed** when the final payout or stop confirms. New imports and lookup errors stay visible while their status is unknown. Choose **All** to include scheduled and closed streams.
 
 While visible, Streamkeeper checks for confirmed claims and stops about once a minute, including changes made elsewhere. It checks again when you return. After you submit a creation, claim or stop, the app checks the pending stream every 15 seconds for up to ten minutes in that session, then resumes the regular schedule. You can also refresh manually. These checks never sign or resubmit a transaction.
 
@@ -36,7 +36,9 @@ While visible, Streamkeeper checks for confirmed claims and stops about once a m
 
 ## Claim timing and network fees
 
-[Chia checks time locks](https://docs.chia.net/chia-blockchain/architecture/mempool/time-locks/) against the last transaction block. A live estimate can be ahead of that block. In a signing wallet, Streamkeeper checks the synced block time every 30 seconds while visible with incoming streams and again before preparing the review. If it cannot verify the timestamp, claiming stays disabled.
+[Chia checks time locks](https://docs.chia.net/chia-blockchain/architecture/mempool/time-locks/) against the last transaction block. In a signing wallet, the list, details and claim summary use the same verified cutoff for incoming and self streams. The cutoff is the earliest of the transaction block time, the device time and the scheduled end. If the device reaches the end first, the stream stays **Active** until the block catches up.
+
+Streamkeeper checks the synced block time every 30 seconds while visible with incoming streams and again before preparing the review. If it cannot verify the timestamp, the list and details show device-clock estimates and claiming stays disabled. Browser previews, watched streams and outgoing-only streams also use the device clock.
 
 **Available to claim** shows assets with at least one payable mojo at that cutoff, including any unclaimed balance after a stream ends. The selector appears only when multiple assets qualify. Outgoing-only, watched, pending, loading and failed lookups are excluded. The review shows the exact cutoff and payout. Anything earned later remains in the stream.
 

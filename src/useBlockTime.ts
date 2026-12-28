@@ -3,12 +3,12 @@ import { transactionBlock } from './coinset'
 import { message } from './components'
 import type { Network } from './model'
 
-export interface BlockTime {
+interface BlockTime {
   timestamp?: number
   error?: string
 }
 
-// One network clock serves the summary and any open stream details.
+// Share one verified timestamp across the dashboard and stream details.
 export function useBlockTime(network: Network, enabled: boolean) {
   const [state, setState] = useState<BlockTime>({})
   useEffect(() => {
